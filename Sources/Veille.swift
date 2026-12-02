@@ -30,7 +30,7 @@ final class Veille: ObservableObject {
     private var file: URL { Rclone.supportDir.appendingPathComponent("veille.json") }
 
     init() {
-        if let d = try? Data(contentsOf: file), let s = try? JSONDecoder().decode(Saved.self, from: d) { findings = s.findings.filter { !$0.detail.contains("Failed to create file system") }; last = s.last }
+        if let d = try? Data(contentsOf: file), let s = try? JSONDecoder().decode(Saved.self, from: d) { findings = s.findings.filter { !$0.detail.contains("Failed to create file system") && $0.detail.range(of: #"^\s*-?\d+ \d{4}-\d{2}-\d{2} "#, options: .regularExpression) == nil }; last = s.last }
     }
 
     /// Une veille par jour, vérifiée toutes les 10 minutes ; la première 30 secondes après le lancement.
@@ -97,7 +97,7 @@ final class Veille: ObservableObject {
         for a in Store.shared.accounts where !a.pending && !a.remote.isEmpty {
             guard let spec = await Mounter.spec(a) else { continue }
             let r = await Rclone.run(["lsd", spec.target, "--max-depth", "1", "--timeout", "30s", "--contimeout", "15s", "--retries", "2"], env: spec.env, timeout: 120)
-            if r.code == 0 { continue }
+            if r.code == 0 { resolve(titles: [L("w.auth", a.name), L("w.api", a.name)]); continue }
             let low = r.out.lowercased()
             if !low.contains("error") && !low.contains("failed") { continue }   // sonde interrompue (délai) sans message d'erreur : pas un changement d'API
             let name = Providers.find(a.provider)?.name ?? a.name
@@ -129,6 +129,13 @@ final class Veille: ObservableObject {
         findings.insert(Finding(kind: kind, service: service, title: title, detail: detail, url: url), at: 0)
         if findings.count > 200 { findings.removeLast(findings.count - 200) }
         persist()
+    }
+
+    /// Retire les alertes d'un compte qui répond de nouveau.
+    private func resolve(titles: [String]) {
+        let n = findings.count
+        findings.removeAll { titles.contains($0.title) }
+        if findings.count != n { persist() }
     }
 
     func markAllRead() { for i in findings.indices { findings[i].read = true }; persist() }

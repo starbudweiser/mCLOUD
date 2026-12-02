@@ -104,6 +104,7 @@ enum Lang {
         ("set.icon.dock", "Le Dock", "The Dock", "El Dock", "Il Dock"),
         ("set.icon.menubar", "La barre de menus", "The menu bar", "La barra de menús", "La barra dei menu"),
         ("set.icon.both", "Les deux", "Both", "Ambos", "Entrambi"),
+        ("set.general", "Général", "General", "General", "Generali"),
         ("set.login", "Lancer mCLOUD à l'ouverture de session", "Launch mCLOUD at login", "Abrir mCLOUD al iniciar sesión", "Avvia mCLOUD all'accesso"),
         ("set.engine", "Moteur de connexion : rclone %@", "Connection engine: rclone %@", "Motor de conexión: rclone %@", "Motore di connessione: rclone %@"),
         ("set.about", "À propos", "About", "Acerca de", "Informazioni"),

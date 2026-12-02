@@ -15,21 +15,16 @@ struct RootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: Socle.M.space2) {
-                Text(branded: "mCLOUD").socle(Socle.T.display).foregroundStyle(Socle.C.textStrong)
-                Spacer()
+            TitleBand(name: "mCLOUD") {
                 ForEach(Tab.allCases, id: \.self) { t in
                     Button { tab = t } label: {
                         HStack(spacing: 6) {
                             Text(L(t.key))
                             if t == .watch, veille.unread > 0 { Text("\(veille.unread)").socle(Socle.T.caption).padding(.horizontal, 5).background(Socle.C.warning, in: Capsule()).foregroundStyle(Socle.C.bg) }
                         }
-                    }.buttonStyle(SocleButtonStyle(tab == t ? .primary : .secondary)).btnWidth(120)
+                    }.buttonStyle(SocleButtonStyle(tab == t ? .primary : .secondary, height: WindowChrome.buttonHeight)).btnWidth(104)
                 }
             }
-            .padding(.horizontal, Socle.M.space4).frame(height: Socle.M.sizeBar + 8)
-            .background(Socle.C.surfaceRaised)
-            Divider().overlay(Socle.C.border)
             Group {
                 switch tab {
                 case .accounts: AccountsView()
@@ -39,6 +34,7 @@ struct RootView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Socle.C.bg)
+        .ignoresSafeArea(.container, edges: .top)
     }
 }
 
@@ -345,19 +341,22 @@ struct VeilleView: View {
         VStack(alignment: .leading, spacing: Socle.M.space3) {
             Text(L("watch.title")).socle(Socle.T.heading).foregroundStyle(Socle.C.textStrong)
             Text(L("watch.intro")).socle(Socle.T.body).foregroundStyle(Socle.C.textMuted)
-            HStack {
+            HStack(spacing: Socle.M.space2) {
                 Button(veille.running ? L("watch.running") : L("watch.run")) { Task { await veille.run() } }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(170).disabled(veille.running)
-                Button(L("watch.markread")) { veille.markAllRead() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(190)
+                Button(L("watch.markread")) { veille.markAllRead() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(190).disabled(veille.unread == 0)
                 Button(L("watch.report")) { NSWorkspace.shared.open(veille.reportURL) }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(170)
-                Spacer()
-                Text(veille.last.map { L("watch.last", Self.df.string(from: $0)) } ?? L("watch.never")).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle)
+                Spacer(minLength: 0)
             }
+            Text(veille.last.map { L("watch.last", Self.df.string(from: $0)) } ?? L("watch.never")).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle).lineLimit(1)
             if veille.findings.isEmpty {
-                Text(L("watch.empty")).socle(Socle.T.body).foregroundStyle(Socle.C.success).frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: Socle.M.space2) {
+                    Image(systemName: "checkmark.circle").font(.system(size: 28)).foregroundStyle(Socle.C.success)
+                    Text(L("watch.empty")).socle(Socle.T.body).foregroundStyle(Socle.C.text)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Socle.C.surface, in: RoundedRectangle(cornerRadius: Socle.M.radiusMd))
             } else {
-                ScrollView { VStack(spacing: 1) { ForEach(veille.findings) { f in item(f) } } }.background(Socle.C.border)
+                ScrollView { VStack(spacing: Socle.M.space2) { ForEach(veille.findings) { f in item(f) } } }
             }
-        }.padding(Socle.M.space4)
+        }.padding(Socle.M.space4).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func item(_ f: Veille.Finding) -> some View {
@@ -375,7 +374,7 @@ struct VeilleView: View {
             if !f.detail.isEmpty { Text(f.detail).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted).textSelection(.enabled) }
             if let u = f.url, let url = URL(string: u) { Link(u, destination: url).socle(Socle.T.meta) }
         }
-        .padding(Socle.M.space3).frame(maxWidth: .infinity, alignment: .leading).background(Socle.C.surface)
+        .padding(Socle.M.space3).frame(maxWidth: .infinity, alignment: .leading).background(Socle.C.surface, in: RoundedRectangle(cornerRadius: Socle.M.radiusMd))
     }
 }
 
@@ -389,35 +388,52 @@ struct SettingsView: View {
     @AppStorage("autoUpdate") private var auto = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Socle.M.space4) {
-            Toggle(L("set.login"), isOn: $login).toggleStyle(.checkbox).socle(Socle.T.body)
-                .onChange(of: login) { on in do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L("set.icon")).socle(Socle.T.label).foregroundStyle(Socle.C.textMuted)
-                Picker("", selection: $iconMode) { ForEach(IconMode.allCases) { Text($0.label).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 360)
-                    .onChange(of: iconMode) { m in IconMode.current = m; Presence.shared.apply() }
-            }
-            Text(L("set.engine", engine)).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle)
-            Divider().overlay(Socle.C.border)
-            Text(L("upd.title")).socle(Socle.T.title).foregroundStyle(Socle.C.textStrong)
-            Toggle(L("upd.auto"), isOn: $auto).toggleStyle(.checkbox).socle(Socle.T.body)
-            HStack {
-                Button(L("upd.check")) { Task { await upd.check() } }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(260)
-                switch upd.state {
-                case .checking: Text(L("upd.checking")).socle(Socle.T.meta)
-                case .upToDate: Text(L("upd.uptodate")).socle(Socle.T.meta).foregroundStyle(Socle.C.success)
-                case .available(let v): Text(L("upd.available", v)).socle(Socle.T.meta); Button(L("upd.install")) { Task { await upd.install() } }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(200)
-                case .downloading: Text(L("upd.downloading")).socle(Socle.T.meta)
-                case .failed(let e): Text(e).socle(Socle.T.meta).foregroundStyle(Socle.C.danger)
-                case .idle: EmptyView()
+        VStack(spacing: Socle.M.space3) {
+                HStack(alignment: .top, spacing: Socle.M.space3) {
+                    card(L("set.general")) {
+                        Toggle(L("set.login"), isOn: $login).toggleStyle(.checkbox).socle(Socle.T.body)
+                            .onChange(of: login) { on in do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }
+                        Text(L("set.icon")).socle(Socle.T.label).foregroundStyle(Socle.C.textMuted).padding(.top, Socle.M.space1)
+                        VStack(spacing: Socle.M.space1) {
+                            ForEach(IconMode.allCases) { m in
+                                Button { iconMode = m; IconMode.current = m; Presence.shared.apply() } label: { Text(m.label).frame(maxWidth: .infinity) }
+                                    .buttonStyle(SocleButtonStyle(iconMode == m ? .primary : .secondary, height: Socle.M.sizeControl))
+                            }
+                        }
+                    }
+                    card(L("upd.title")) {
+                        Toggle(L("upd.auto"), isOn: $auto).toggleStyle(.checkbox).socle(Socle.T.body)
+                        Button { Task { await upd.check() } } label: { Text(L("upd.check")).frame(maxWidth: .infinity) }.buttonStyle(SocleButtonStyle(.secondary))
+                        switch upd.state {
+                        case .checking: Text(L("upd.checking")).socle(Socle.T.meta)
+                        case .upToDate: Text(L("upd.uptodate")).socle(Socle.T.meta).foregroundStyle(Socle.C.success)
+                        case .available(let v):
+                            Text(L("upd.available", v)).socle(Socle.T.meta)
+                            Button { Task { await upd.install() } } label: { Text(L("upd.install")).frame(maxWidth: .infinity) }.buttonStyle(SocleButtonStyle(.primary))
+                        case .downloading: Text(L("upd.downloading")).socle(Socle.T.meta)
+                        case .failed(let e): Text(e).socle(Socle.T.meta).foregroundStyle(Socle.C.danger)
+                        case .idle: EmptyView()
+                        }
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: Socle.M.space2) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
+                    Text(branded: "mCLOUD \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")").socle(Socle.T.title).foregroundStyle(Socle.C.textStrong)
+                    Text(L("set.engine", engine)).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted).lineLimit(1)
+                    Button(L("set.about")) { About.show() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(160)
                 }
-            }
-            Divider().overlay(Socle.C.border)
-            Button(L("set.about")) { About.show() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(260)
-            Spacer()
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Socle.C.surface, in: RoundedRectangle(cornerRadius: Socle.M.radiusMd))
         }
-        .padding(Socle.M.space5).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Socle.M.space4).frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { engine = await Rclone.version() }
+    }
+
+    private func card<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: Socle.M.space2) {
+            Text(title).socle(Socle.T.title).foregroundStyle(Socle.C.textStrong)
+            content()
+        }
+        .padding(Socle.M.space4).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Socle.C.surface, in: RoundedRectangle(cornerRadius: Socle.M.radiusMd))
     }
 }
