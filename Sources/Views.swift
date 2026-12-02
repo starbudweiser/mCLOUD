@@ -252,6 +252,10 @@ struct EditAccountView: View {
     @Environment(\.dismiss) private var dismiss
     @State var account: Account
     @State private var confirm = false
+    @State private var clientID = ""
+    @State private var clientSecret = ""
+    @State private var busy = false
+    @State private var error = ""
     init(account: Account) { _account = State(initialValue: account) }
 
     var body: some View {
@@ -268,18 +272,64 @@ struct EditAccountView: View {
                 Stepper("\(L("edit.cache.gb")) : \(account.cacheGB)", value: $account.cacheGB, in: 1...500).socle(Socle.T.body)
                 Stepper("\(L("edit.cache.days")) : \(account.cacheDays)", value: $account.cacheDays, in: 1...365).socle(Socle.T.body)
             }
+            if oauthProvider != nil {
+                Text(L("edit.oauth")).socle(Socle.T.title).foregroundStyle(Socle.C.textStrong).padding(.top, Socle.M.space2)
+                LabeledField(label: L("f.client_id"), text: $clientID)
+                LabeledField(label: L("f.client_secret"), text: $clientSecret, secret: true)
+                Text(L("edit.oauth.hint")).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle)
+                HStack {
+                    Button(L("edit.oauth.apply")) { reauthorize() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(190)
+                        .disabled(busy || clientID.trimmingCharacters(in: .whitespaces).isEmpty || clientSecret.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if busy { ProgressView().controlSize(.small); Text(L("add.connecting")).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted) }
+                    if account.provider == "gdrive" { Spacer(); Link(L("edit.oauth.guide"), destination: URL(string: "https://rclone.org/drive/#making-your-own-client-id")!).socle(Socle.T.meta) }
+                }
+                if !error.isEmpty { Text(error).socle(Socle.T.meta).foregroundStyle(Socle.C.danger) }
+            }
             Spacer()
             HStack {
-                Button(L("edit.delete")) { confirm = true }.buttonStyle(SocleButtonStyle(.tertiary)).foregroundStyle(Socle.C.danger).btnWidth(200)
+                Button(L("edit.delete")) { confirm = true }.buttonStyle(SocleButtonStyle(.tertiary)).foregroundStyle(Socle.C.danger).btnWidth(200).disabled(busy)
                 Spacer()
-                Button(L("add.cancel")) { dismiss() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(110)
-                Button(L("edit.save")) { Store.shared.update(account); dismiss() }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(130)
+                Button(L("add.cancel")) { dismiss() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(110).disabled(busy)
+                Button(L("edit.save")) { Store.shared.update(account); dismiss() }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(130).disabled(busy)
             }
         }
-        .padding(Socle.M.space5).frame(width: 460, height: 400).background(Socle.C.surface)
+        .padding(Socle.M.space5).frame(width: 460, height: oauthProvider == nil ? 400 : 660).background(Socle.C.surface)
         .confirmationDialog(L("edit.delete.confirm"), isPresented: $confirm) {
             Button(L("edit.delete"), role: .destructive) {
                 Task { await Mounter.shared.unmount(account); await Rclone.deleteRemote(account.remote); Store.shared.remove(account); dismiss() }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    /// Comptes autorisés par le navigateur qui acceptent un identifiant d'application personnel (sans autre champ obligatoire).
+    private var oauthProvider: Provider? {
+        guard !account.pending, let p = Providers.find(account.provider), p.oauth,
+              p.fields.contains(where: { $0.key == "client_id" }), p.fields.allSatisfy(\.optional) else { return nil }
+        return p
+    }
+
+    /// Nouvelle autorisation sous un nouveau nom rclone ; l'ancienne définition n'est supprimée qu'en cas de succès.
+    private func reauthorize() {
+        guard let p = oauthProvider else { return }
+        let values = ["client_id": clientID.trimmingCharacters(in: .whitespaces), "client_secret": clientSecret.trimmingCharacters(in: .whitespaces)]
+        let remote = Store.shared.uniqueRemote(p.id)
+        error = ""; busy = true
+        Task {
+            do {
+                try await Rclone.createRemote(name: remote, provider: p, values: values) { _ in nil }
+                let wasOn: Bool
+                if case .on = Mounter.shared.states[account.id] { wasOn = true } else { wasOn = false }
+                await Mounter.shared.unmount(account)
+                let old = account.remote
+                account.remote = remote
+                Store.shared.update(account)
+                await Rclone.deleteRemote(old)
+                if wasOn { await Mounter.shared.mount(account) }
+                dismiss()
+            } catch {
+                busy = false
+                self.error = L("add.error", error.localizedDescription)
             }
         }
     }
