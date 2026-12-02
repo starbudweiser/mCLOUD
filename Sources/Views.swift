@@ -345,8 +345,7 @@ struct VeilleView: View {
                 Button(veille.running ? L("watch.running") : L("watch.run")) { Task { await veille.run() } }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(170).disabled(veille.running)
                 Button(L("watch.markread")) { veille.markAllRead() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(190).disabled(veille.unread == 0)
                 Button(L("watch.report")) { NSWorkspace.shared.open(veille.reportURL) }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(170)
-                Spacer(minLength: 0)
-            }
+            }.frame(maxWidth: .infinity)
             Text(veille.last.map { L("watch.last", Self.df.string(from: $0)) } ?? L("watch.never")).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle).lineLimit(1)
             if veille.findings.isEmpty {
                 VStack(spacing: Socle.M.space2) {
