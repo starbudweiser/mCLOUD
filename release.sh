@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Publie mCLOUD : version locale installée → signature Developer ID, notarisation, agrafage, zip, release GitHub.
 # Usage : ./release.sh [--notes "texte"] [--replace]   — la version vient de Resources/Info.plist.
-# Prérequis : dépôt propre et poussé sur main, gh connecté, version locale à jour (_tools/build_all.sh mCLOUD).
+# Prérequis : dépôt propre et poussé sur main, gh connecté, version locale à jour (DEV/_TOOLS/build_all.sh mCLOUD).
 set -euo pipefail
 cd "$(dirname "$0")"
 OWNER="starbudweiser"; REPO="mCLOUD"
