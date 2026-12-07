@@ -2,6 +2,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import FinderSync
 
 extension View { func btnWidth(_ w: CGFloat) -> some View { frame(width: w) } }
 
@@ -389,6 +390,7 @@ struct SettingsView: View {
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var engine = ""
     @State private var iconMode = IconMode.current
+    @State private var finderOn = FIFinderSyncController.isExtensionEnabled
     @ObservedObject private var upd = Updater.shared
     @AppStorage("autoUpdate") private var auto = true
 
@@ -419,6 +421,10 @@ struct SettingsView: View {
                         case .failed(let e): Text(e).socle(Socle.T.meta).foregroundStyle(Socle.C.danger)
                         case .idle: EmptyView()
                         }
+                        Text(L(finderOn ? "set.finder.on" : "set.finder.off")).socle(Socle.T.label).foregroundStyle(finderOn ? Socle.C.textMuted : Socle.C.warning).padding(.top, Socle.M.space4)
+                        Button { FIFinderSyncController.showExtensionManagementInterface() } label: { Text(L("set.finder.manage")).frame(maxWidth: .infinity) }
+                            .buttonStyle(SocleButtonStyle(.secondary, height: Socle.M.sizeControl))
+                            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in finderOn = FIFinderSyncController.isExtensionEnabled }
                     }
                 }.fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: Socle.M.space2) {
