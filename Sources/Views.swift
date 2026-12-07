@@ -257,6 +257,8 @@ struct EditAccountView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Socle.M.space3) {
             Text(L("edit.title")).socle(Socle.T.heading).foregroundStyle(Socle.C.textStrong)
+            HStack(alignment: .top, spacing: Socle.M.space5) {
+            VStack(alignment: .leading, spacing: Socle.M.space3) {
             LabeledField(label: L("add.name"), text: $account.name)
             Toggle(L("add.login"), isOn: $account.atLogin).toggleStyle(.checkbox).socle(Socle.T.body)
             Text(L("edit.cache")).socle(Socle.T.title).foregroundStyle(Socle.C.textStrong).padding(.top, Socle.M.space2)
@@ -268,28 +270,32 @@ struct EditAccountView: View {
                 Stepper("\(L("edit.cache.gb")) : \(account.cacheGB)", value: $account.cacheGB, in: 1...500).socle(Socle.T.body)
                 Stepper("\(L("edit.cache.days")) : \(account.cacheDays)", value: $account.cacheDays, in: 1...365).socle(Socle.T.body)
             }
+            }.frame(maxWidth: .infinity, alignment: .topLeading)
             if oauthProvider != nil {
-                Text(L("edit.oauth")).socle(Socle.T.title).foregroundStyle(Socle.C.textStrong).padding(.top, Socle.M.space2)
+              VStack(alignment: .leading, spacing: Socle.M.space3) {
+                Text(L("edit.oauth")).socle(Socle.T.title).foregroundStyle(Socle.C.textStrong)
                 LabeledField(label: L("f.client_id"), text: $clientID)
                 LabeledField(label: L("f.client_secret"), text: $clientSecret, secret: true)
                 Text(L("edit.oauth.hint")).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle)
                 HStack {
-                    Button(L("edit.oauth.apply")) { reauthorize() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(190)
+                    Button(L("edit.oauth.apply")) { reauthorize() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(140)
                         .disabled(busy || clientID.trimmingCharacters(in: .whitespaces).isEmpty || clientSecret.trimmingCharacters(in: .whitespaces).isEmpty)
                     if busy { ProgressView().controlSize(.small); Text(L("add.connecting")).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted) }
                     if account.provider == "gdrive" { Spacer(); Link(L("edit.oauth.guide"), destination: URL(string: "https://rclone.org/drive/#making-your-own-client-id")!).socle(Socle.T.meta) }
                 }
-                if !error.isEmpty { Text(error).socle(Socle.T.meta).foregroundStyle(Socle.C.danger) }
+                if !error.isEmpty { Text(error).socle(Socle.T.meta).foregroundStyle(Socle.C.danger).lineLimit(3) }
+              }.frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            Spacer()
+            }
+            Spacer(minLength: 0)
             HStack {
                 Button(L("edit.delete")) { confirm = true }.buttonStyle(SocleButtonStyle(.tertiary)).foregroundStyle(Socle.C.danger).btnWidth(200).disabled(busy)
                 Spacer()
                 Button(L("add.cancel")) { dismiss() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(110).disabled(busy)
-                Button(L("edit.save")) { Store.shared.update(account); dismiss() }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(130).disabled(busy)
+                Button(L("edit.save")) { if oauthProvider != nil && !clientID.trimmingCharacters(in: .whitespaces).isEmpty && !clientSecret.trimmingCharacters(in: .whitespaces).isEmpty { Store.shared.update(account); reauthorize() } else { Store.shared.update(account); dismiss() } }.buttonStyle(SocleButtonStyle(.primary)).btnWidth(130).disabled(busy)
             }
         }
-        .padding(Socle.M.space5).frame(width: 460, height: oauthProvider == nil ? 400 : 660).background(Socle.C.surface)
+        .padding(Socle.M.space5).frame(width: oauthProvider == nil ? 520 : 700, height: oauthProvider == nil ? 400 : 430).background(Socle.C.surface)
         .confirmationDialog(L("edit.delete.confirm"), isPresented: $confirm) {
             Button(L("edit.delete"), role: .destructive) {
                 Task { await Mounter.shared.unmount(account); await Rclone.deleteRemote(account.remote); Store.shared.remove(account); dismiss() }

@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Socle.brand("mCLOUD", color: Color(nsColor: BrandStyle.color))
         Presence.shared.openMain = { [weak self] in self?.showMain() }
         Presence.shared.apply()
+        NSApp.servicesProvider = ShareLink.shared
+        NSUpdateDynamicServices()
         Mounter.shared.startMonitoring()
         Veille.shared.start()
         Updater.shared.start(busy: { Mounter.shared.states.values.contains { $0 == .starting || $0 == .healing } })
