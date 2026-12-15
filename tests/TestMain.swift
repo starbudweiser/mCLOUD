@@ -20,6 +20,7 @@ func check(_ cond: Bool, _ msg: String, file: String = #file, line: Int = #line)
             ("testUnknownAfterMisses", testUnknownAfterMisses),
             ("testGlobalSafe", testGlobalSafe),
             ("testNoPurgeWithErrors", testNoPurgeWithErrors),
+            ("testCloseDecision", testCloseDecision),
             ("testWaitSteps", testWaitSteps),
             ("testWaitBlockedOnErrors", testWaitBlockedOnErrors),
             ("testWaitUnknownKeepsWaiting", testWaitUnknownKeepsWaiting),

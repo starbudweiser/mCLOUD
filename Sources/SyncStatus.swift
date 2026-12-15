@@ -13,6 +13,7 @@ final class SyncStatus: ObservableObject {
     @Published private(set) var live: [UUID: LiveSync] = [:]
     let ledger = UnsentLedger(defaults: .standard)
     private var endpoints: [UUID: RcEndpoint] = [:]
+    private var lastUnsent: [UUID: Int] = [:]   // dernier nombre connu d'envois + échecs, conservé après unregister
     private var loop: Task<Void, Never>?
 
     /// Boucle d'interrogation : 2 s si la fenêtre principale est visible ou si un compte n'est pas synchronisé, 10 s sinon.
@@ -37,18 +38,22 @@ final class SyncStatus: ObservableObject {
     func unregister(_ id: UUID) { endpoints[id] = nil; live[id] = nil }
 
     /// Interrogation immédiate : vfs/stats toujours, core/stats et vfs/queue seulement s'il reste des envois.
-    func refresh(_ id: UUID) async {
-        guard let ep = endpoints[id] else { return }
+    @discardableResult
+    func refresh(_ id: UUID) async -> Bool {
+        guard let ep = endpoints[id] else { return false }
         let v = await RcClient.vfsStats(ep)
         var core: CoreStats?; var queue: [QueueItem] = []
         if let v, SyncRules.pending(v) > 0 {
             core = await RcClient.coreStats(ep); queue = await RcClient.queue(ep) ?? []
         }
-        guard endpoints[id] == ep, var l = live[id] else { return }   // compte retiré ou remonté entre-temps : réponse ignorée
-        if let v { l.vfs = v; l.core = core; l.queue = queue; l.misses = 0 } else { l.misses += 1 }
+        guard endpoints[id] == ep, var l = live[id] else { return false }   // compte retiré ou remonté entre-temps : réponse ignorée
+        if let v { l.vfs = v; l.core = core; l.queue = queue; l.misses = 0; lastUnsent[id] = SyncRules.pending(v) + v.errored } else { l.misses += 1 }
         live[id] = l
         if l.state == .synced { ledger.clear(id) }
+        return v != nil
     }
+
+    func lastKnownUnsent(_ id: UUID) -> Int { lastUnsent[id] ?? 0 }
 
     func expedite(_ id: UUID) async {
         guard let ep = endpoints[id] else { return }
@@ -56,12 +61,12 @@ final class SyncStatus: ObservableObject {
         await refresh(id)
     }
 
-    /// Dernière interrogation avant l'arrêt, puis retrait du compte.
+    /// Dernière interrogation avant l'arrêt, puis retrait du compte. `last` = nil si cet ultime appel a échoué (une lecture plus ancienne ne compte pas).
     func finish(_ id: UUID) async -> (last: VfsStats?, misses: Int) {
-        await refresh(id)
+        let ok = await refresh(id)
         let l = live[id]
         unregister(id)
-        return (l?.vfs, l?.misses ?? 0)
+        return (ok ? l?.vfs : nil, l?.misses ?? 0)
     }
 
     /// nil = arrêté proprement (absent de la barre).

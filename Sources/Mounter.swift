@@ -93,12 +93,12 @@ final class Mounter: ObservableObject {
         let r = await SyncStatus.shared.finish(a.id)   // dernier état connu, avant l'arrêt de rclone
         stop(a.id)
         try? await Task.sleep(nanoseconds: 500_000_000)
-        // Jamais de vidage s'il reste des envois, des échecs ou si l'état est inconnu : on garde le cache et on s'en souvient.
-        if SyncRules.shouldPurge(last: r.last, misses: r.misses) {
-            if a.cacheMode == "minimal" { purgeCache(a) }
-        } else if r.last != nil || r.misses > 0 {
-            SyncStatus.shared.ledger.set(a.id, max(1, r.last.map { SyncRules.pending($0) + $0.errored } ?? 0))
-        }
+        // Jamais de vidage sans lecture fraîche 0/0/0 : sinon on garde le cache et on note ce qu'il peut contenir.
+        let dir = Rclone.cacheDir.appendingPathComponent(a.id.uuidString)
+        let has = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.isEmpty == false)
+        let d = SyncRules.closeDecision(last: r.last, lastKnown: SyncStatus.shared.lastKnownUnsent(a.id), cacheHasFiles: has)
+        if d.purge, a.cacheMode == "minimal" { purgeCache(a) }
+        if let n = d.mark { SyncStatus.shared.ledger.set(a.id, n) }
         states[a.id] = .off
     }
 

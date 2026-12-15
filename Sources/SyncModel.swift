@@ -72,6 +72,15 @@ enum SyncRules {
         return pending(v) == 0 && v.errored == 0
     }
 
+    /// Décision à l'arrêt d'un compte : vider le cache, et/ou noter n fichiers non envoyés conservés.
+    /// `last` = lecture faite par l'ultime appel rc seulement (nil si cet appel a échoué ou si rclone était déjà tombé).
+    static func closeDecision(last: VfsStats?, lastKnown: Int, cacheHasFiles: Bool) -> (purge: Bool, mark: Int?) {
+        if let v = last {
+            return shouldPurge(last: v, misses: 0) ? (true, nil) : (false, max(1, pending(v) + v.errored))
+        }
+        return cacheHasFiles ? (false, max(1, lastKnown)) : (false, nil)
+    }
+
     static func waitStep(_ states: [SyncState], elapsed: TimeInterval, limit: TimeInterval?) -> WaitOutcome {
         if globalSafe(states) { return .done }
         if let l = limit, elapsed >= l { return .timedOut }

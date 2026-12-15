@@ -74,3 +74,12 @@ func testLedgerPersists() {
     UnsentLedger(defaults: d).clear(id)
     check(UnsentLedger(defaults: d).count(id) == 0, "effacé")
 }
+func testCloseDecision() {
+    let clean = VfsStats(queued: 0, inProgress: 0, errored: 0, bytesUsed: 0, files: 0, outOfSpace: false)
+    var v = clean; v.queued = 2; v.errored = 1
+    check(SyncRules.closeDecision(last: clean, lastKnown: 0, cacheHasFiles: true) == (true, nil), "lecture propre : vider")
+    check(SyncRules.closeDecision(last: v, lastKnown: 0, cacheHasFiles: true) == (false, 3), "envois : garder et noter")
+    check(SyncRules.closeDecision(last: nil, lastKnown: 0, cacheHasFiles: true) == (false, 1), "sans lecture, cache plein : noter au moins 1")
+    check(SyncRules.closeDecision(last: nil, lastKnown: 4, cacheHasFiles: true) == (false, 4), "sans lecture : dernier nombre connu")
+    check(SyncRules.closeDecision(last: nil, lastKnown: 4, cacheHasFiles: false) == (false, nil), "sans lecture, cache vide : rien")
+}
