@@ -1,152 +1,152 @@
-# Sync status bar and safe-disconnect protection — design
+# Barre d'état de synchronisation et déconnexion sans risque — conception
 
-Date: 2026-12-15 · Status: draft for approval (after builder review)
+Date : 2026-12-15 · État : approuvée (après relecture d'un développeur)
 
-## Intent
+## Intention
 
-Two everyday questions the app cannot answer today:
+Deux questions de tous les jours auxquelles l'appli ne sait pas répondre aujourd'hui :
 
-1. **"Why is it lagging?"** When a drive feels slow, the user wants to see whether something is actually happening (an upload or download running, and how fast) or whether it is just waiting.
-2. **"Can I close the lid / go offline / unmount now?"** The user wants a clear *fully synced* signal before disconnecting or unmounting.
+1. **« Pourquoi ça rame ? »** Quand un disque semble lent, l'utilisateur veut voir s'il se passe vraiment quelque chose (un envoi ou un téléchargement en cours, et à quelle vitesse) ou si le disque attend simplement.
+2. **« Puis-je fermer l'écran / me déconnecter / démonter maintenant ? »** L'utilisateur veut un signal clair *entièrement synchronisé* avant de se déconnecter ou de démonter.
 
-Today the app only knows each mount's lifecycle state (`MountState`: off / starting / on / healing / error). It has no view into rclone's upload queue, cache or transfers.
+Aujourd'hui l'appli ne connaît que l'état de chaque montage (`MountState` : off / starting / on / healing / error). Elle ne voit ni la file d'envoi de rclone, ni son cache, ni ses transferts.
 
-### A data-loss risk this also fixes
+### Un risque de perte de données corrigé au passage
 
-Every cache mode uses `--vfs-cache-mode full`, so writes land in the local cache first and are uploaded afterwards. `Mounter.unmount` ([Sources/Mounter.swift](../../../Sources/Mounter.swift)) ejects, terminates rclone, then — in **minimal** mode — deletes the account's cache folder (`purgeCache`). Files still waiting to upload live in that folder, so unmounting a minimal-mode drive with pending uploads can silently lose those changes. Quit (`applicationShouldTerminate` → `unmountAll`) and auto-update (`Updater.install` → `NSApp.terminate` then `exit(0)` after 1 s) go through the same path or skip it entirely.
+Tous les modes de cache utilisent `--vfs-cache-mode full` : les écritures vont d'abord dans le cache local, puis sont envoyées. `Mounter.unmount` ([Sources/Mounter.swift](../../../Sources/Mounter.swift)) éjecte, arrête rclone puis, en mode **minimal**, supprime le dossier de cache du compte (`purgeCache`). Les fichiers encore en attente d'envoi se trouvent dans ce dossier : démonter un disque en mode minimal pendant des envois en attente peut donc perdre ces modifications sans prévenir. Quitter (`applicationShouldTerminate` → `unmountAll`) et la mise à jour automatique (`Updater.install` → `NSApp.terminate` puis `exit(0)` après 1 s) passent par le même chemin ou le court-circuitent.
 
-## Goals
+## Objectifs
 
-- Per-account live sync status in a bar at the bottom of the main window.
-- A global "safe to disconnect" signal, in the bar and on the menu bar icon + its menu.
-- Unmount, quit, re-authorize and auto-update never lose unsent files: they wait for uploads, with an explicit "Stop anyway". Deleting an account warns before dropping unsent files.
-- A Settings checkbox to show or hide the bar (on by default).
+- État de synchronisation en direct pour chaque compte, dans une barre en bas de la fenêtre principale.
+- Un signal global « déconnexion sans risque », dans la barre et sur l'icône de la barre des menus et son menu.
+- Démonter, quitter, réautoriser et mettre à jour ne perdent jamais de fichiers non envoyés : on attend la fin des envois, avec un « Arrêter quand même » explicite. Supprimer un compte avertit avant d'abandonner des fichiers non envoyés.
+- Une case dans les Réglages pour afficher ou masquer la barre (cochée par défaut).
 
-## Non-goals
+## Hors sujet
 
-- No "queued for download" list: rclone's VFS reads on demand and has no download queue. Active downloads show only as live transfers/speed.
-- No change to cache modes, sizes or rclone tuning flags.
-- No per-file browser of the cache, no transfer history, no notifications.
-- No preventing system sleep on lid close (macOS sleeps on lid close regardless; uploads pause and resume after wake).
+- Pas de liste « en attente de téléchargement » : la VFS de rclone lit à la demande et n'a pas de file de téléchargement. Les téléchargements actifs n'apparaissent que comme transferts et vitesse en direct.
+- Aucun changement des modes de cache, des tailles ou des réglages de rclone.
+- Pas d'explorateur du cache fichier par fichier, pas d'historique des transferts, pas de notifications.
+- Ne pas empêcher la veille à la fermeture de l'écran (macOS se met en veille de toute façon ; les envois s'interrompent et reprennent au réveil).
 
-## Anti-goals (would make this a failure even if it works)
+## À éviter absolument (échec même si « ça marche »)
 
-- Showing "synced" / "safe" while files are in fact still pending or have failed.
-- Any path (eject, menu bar eject, quit, auto-update) that can still delete or abandon unsent files without the user explicitly choosing "Stop anyway".
-- The status polling itself making the app or the drives noticeably slower.
-- Interface text not translated in all four languages (fr, en, es, it) — project rule (CONTRIBUTING.md).
+- Afficher « synchronisé » / « sans risque » alors que des fichiers sont encore en attente ou en échec.
+- Tout chemin (éjection, éjection depuis la barre des menus, quitter, mise à jour automatique) qui puisse encore supprimer ou abandonner des fichiers non envoyés sans que l'utilisateur ait choisi « Arrêter quand même ».
+- Une interrogation de l'état qui ralentirait sensiblement l'appli ou les disques.
+- Des textes d'interface non traduits dans les quatre langues (fr, en, es, it) — règle du projet (CONTRIBUTING.md).
 
-## Approaches considered
+## Approches envisagées
 
-| | Approach | Trade-off |
+| | Approche | Compromis |
 |---|---|---|
-| **Chosen** | **rclone remote-control API per mount.** Start each `rclone serve webdav` with `--rc` on its own `127.0.0.1` port with a per-mount random user/password; poll it over HTTP. | Accurate, live, supported API. Costs one extra local port per mount and light polling. |
-| Rejected | Scan rclone's cache folders on disk for dirty files. | No process change, but relies on an undocumented internal format that can change when rclone updates (the app updates rclone regularly); cannot see speed/active transfers, so does not explain lag. |
-| Rejected | Enable rclone's periodic stats logging and parse stderr. | Fragile text parsing; cannot reliably separate "queued" from "uploading", so "fully synced" would be a guess. |
+| **Retenue** | **API de contrôle à distance de rclone, par montage.** Chaque `rclone serve webdav` démarre avec `--rc` sur son propre port `127.0.0.1`, avec un utilisateur et un mot de passe aléatoires par montage ; l'appli l'interroge en HTTP. | Précise, en direct, API officielle. Coûte un port local de plus par montage et une interrogation légère. |
+| Écartée | Parcourir les dossiers de cache de rclone sur le disque pour repérer les fichiers modifiés. | rclone reste inchangé, mais dépend d'un format interne non documenté qui peut changer à chaque mise à jour de rclone (l'appli met rclone à jour régulièrement) ; ne voit ni la vitesse ni les transferts actifs, donc n'explique pas les lenteurs. |
+| Écartée | Activer les statistiques périodiques de rclone et analyser sa sortie d'erreur. | Analyse de texte fragile ; ne distingue pas de façon fiable « en attente » et « en cours d'envoi », donc « entièrement synchronisé » serait une supposition. |
 
-Verified on the bundled rclone v1.76.1: `serve webdav … --rc --rc-addr 127.0.0.1:<port> --rc-user u --rc-pass p` answers `vfs/stats`, `vfs/queue` and `core/stats` while serving.
+Vérifié avec le rclone v1.76.1 embarqué : `serve webdav … --rc --rc-addr 127.0.0.1:<port> --rc-user u --rc-pass p` répond à `vfs/stats`, `vfs/queue` et `core/stats` pendant qu'il sert.
 
-## Design
+## Conception
 
-### 1. Data source (per mounted account)
+### 1. Source des données (par compte monté)
 
-- In `Mounter.mount`, add to the serve arguments: `--rc`, `--rc-addr 127.0.0.1:<freePort()>`, `--rc-user mcloud`, `--rc-pass <random>` (generated like the existing WebDAV password, kept in memory only, never written to disk). Do **not** add `--rc-serve` or `--rc-web-gui`.
-- Keep the rc port and password per account alongside `procs`.
-- A poller (new type, e.g. `SyncStatus`, `@MainActor ObservableObject`, published per-account values) queries each mount that is `.on` roughly every 2 s while the main window is visible or any account has pending work, and every ~10 s otherwise. Requests are HTTP POSTs to `http://127.0.0.1:<rcport>/<command>` with basic auth, short timeout (~2 s), off the main thread.
-- Fields used:
+- Dans `Mounter.mount`, ajouter aux arguments de serve : `--rc`, `--rc-addr 127.0.0.1:<freePort()>`, `--rc-user mcloud`, `--rc-pass <aléatoire>` (généré comme le mot de passe WebDAV actuel, gardé en mémoire seulement, jamais écrit sur le disque). **Ne pas** ajouter `--rc-serve` ni `--rc-web-gui`.
+- Garder le port rc et le mot de passe de chaque compte à côté de `procs`.
+- Un interrogateur (nouveau type, par exemple `SyncStatus`, `@MainActor ObservableObject`, valeurs publiées par compte) interroge chaque montage `.on` environ toutes les 2 s quand la fenêtre principale est visible ou qu'un compte a du travail en attente, et toutes les 10 s environ sinon. Les requêtes sont des POST HTTP vers `http://127.0.0.1:<port rc>/<commande>` avec authentification basique, délai court (~2 s), hors du fil principal.
+- Champs utilisés :
   - `vfs/stats` → `diskCache.uploadsQueued`, `uploadsInProgress`, `erroredFiles`, `bytesUsed`, `files`, `outOfSpace`.
-  - `core/stats` → `speed`, `transferring[]` (name, percentage, size) for the "what is moving" detail.
-  - `vfs/queue` → names of queued files (for the tooltip/detail and the wait panel).
-- Per-account derived state:
-  - **synced**: queued = 0, in progress = 0, errored = 0, not out of space.
-  - **uploading**: queued + in progress > 0 (show the count and speed).
-  - **attention**: errored > 0 or out of space.
-  - **unknown**: rc did not answer (keep last known values for one or two misses, then show unknown). Unknown is **never** treated as synced.
-- Accounts with no rclone running:
-  - **Off, cleanly** (last unmount saw a clean queue, or never mounted): contributes nothing, not shown in the bar.
-  - **Off with unsent files left behind** (after **Stop anyway**, a shutdown timeout, or rc not answering at unmount): state **unsent kept** — "N files waiting for next mount". *(Decided in review: persisted per account as a small flag/count in UserDefaults, e.g. keyed by account UUID; cleared when that account's next mount reports a clean queue. This is not a secret, so persisting it is fine.)*
-  - **Starting / healing / error** while the user wants it mounted: **unknown**. Not safe.
+  - `core/stats` → `speed`, `transferring[]` (nom, pourcentage, taille) pour le détail « ce qui bouge ».
+  - `vfs/queue` → noms des fichiers en attente (pour l'infobulle et le panneau d'attente).
+- État déduit par compte :
+  - **synchronisé** : en attente = 0, en cours = 0, en échec = 0, pas de manque d'espace.
+  - **envoi** : en attente + en cours > 0 (afficher le nombre et la vitesse).
+  - **attention** : en échec > 0 ou manque d'espace.
+  - **inconnu** : rc n'a pas répondu (garder les dernières valeurs pendant un ou deux échecs, puis afficher inconnu). Inconnu n'est **jamais** traité comme synchronisé.
+- Comptes sans rclone en marche :
+  - **Arrêté proprement** (le dernier démontage a vu une file vide, ou jamais monté) : ne compte pas, absent de la barre.
+  - **Arrêté avec des fichiers non envoyés** (après **Arrêter quand même**, un délai d'extinction dépassé, ou rc muet au démontage) : état **non envoyés conservés** — « N fichiers en attente du prochain montage ». *(Décidé à la relecture : enregistré par compte dans UserDefaults, par exemple sous l'UUID du compte, sous forme d'un petit indicateur ou d'un nombre ; effacé quand le prochain montage de ce compte signale une file vide. Ce n'est pas un secret, l'enregistrer est donc acceptable.)*
+  - **En démarrage / en reconnexion / en erreur** alors que l'utilisateur le veut monté : **inconnu**. Pas sans risque.
 
-### 2. Global "safe to disconnect"
+### 2. « Déconnexion sans risque » globale
 
-- Safe = no account is uploading / attention / unknown / unsent kept.
-- With no mounted accounts and no unsent-kept accounts → safe.
-- Wording distinction: "unsent kept" means the files are safe locally but not yet in the cloud. The global line says "Not fully synced" rather than implying that disconnecting will lose data.
+- Sans risque = aucun compte en envoi / attention / inconnu / non envoyés conservés.
+- Aucun compte monté et aucun compte avec des non envoyés conservés → sans risque.
+- Nuance de formulation : « non envoyés conservés » signifie que les fichiers sont en sécurité en local mais pas encore dans le nuage. La ligne globale dit « Pas entièrement synchronisé », sans laisser entendre que se déconnecter ferait perdre des données.
 
-### 3. Bottom status bar (main window)
+### 3. Barre d'état en bas (fenêtre principale)
 
-- A thin bar at the bottom of `RootView`, visible on all tabs, styled with Socle tokens (`Socle.C`, `Socle.T.meta`, etc.) like the rest of the UI.
-- Left/middle: one compact item per mounted account — provider symbol, account name, and its state (`✓ synced · cache 120 MB`, `↑ 3 waiting · 2.1 MB/s`, `⚠ 2 failed`). Right: the global state (`✓ Safe to disconnect` / `↑ Syncing… not safe to disconnect`).
-- Hovering an account item shows a tooltip with detail: files currently transferring with percentages, queued file names (first few), cache size and file count.
-- Hidden when the Settings checkbox is off. When no account is mounted, the bar shows only a neutral "No drive mounted" (or is empty) rather than disappearing, so the layout does not jump.
-- Rough look:
+- Une barre fine en bas de `RootView`, visible sur tous les onglets, stylée avec les jetons Socle (`Socle.C`, `Socle.T.meta`, etc.) comme le reste de l'interface.
+- À gauche et au centre : un élément compact par compte monté — symbole du service, nom du compte et son état (`✓ synchronisé · cache 120 Mo`, `↑ 3 en attente · 2,1 Mo/s`, `⚠ 2 en échec`). À droite : l'état global (`✓ Déconnexion sans risque` / `↑ Synchronisation… déconnexion déconseillée`).
+- Au survol d'un compte, une infobulle détaille : fichiers en cours de transfert avec leur pourcentage, noms des fichiers en attente (les premiers), taille du cache et nombre de fichiers.
+- Masquée quand la case des Réglages est décochée. Quand aucun compte n'est monté, la barre affiche seulement un neutre « Aucun disque monté » (ou reste vide) plutôt que de disparaître, pour que la mise en page ne saute pas.
+- Aspect approximatif :
 
 ```
-┌───────────────────────────────────────────────────────────────────────────────────┐
-│ ☁ Google Drive  ✓ synced · 120 MB │ ☁ Dropbox  ↑ 3 waiting · 2.1 MB/s │  ↑ Not safe to disconnect │
-└───────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ ☁ Google Drive  ✓ synchronisé · 120 Mo │ ☁ Dropbox  ↑ 3 en attente · 2,1 Mo/s │  ↑ Déconnexion déconseillée │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 4. Menu bar icon and menu
+### 4. Icône de la barre des menus et son menu
 
-- Icon (`Presence.icon`): add an "uploading" variant — a small up-arrow badge — whenever the global state is not safe because of pending uploads; keep the existing filled/outline cloud and watch-alert dot behaviour. An attention state (errored/out of space) may reuse the dot or the arrow; builder's call, as long as it is distinguishable from "synced".
-- Menu (`Presence.makeMenu`): a first, disabled line with the global state, e.g. `✓ All synced — safe to disconnect` or `↑ 3 files uploading (Dropbox)`, then a separator, then the existing items. The menu is rebuilt on each click, so it is current when opened. The icon refreshes when `SyncStatus` publishes.
-- Tooltip of the icon: the same global line.
+- Icône (`Presence.icon`) : ajouter une variante « envoi » — une petite flèche vers le haut — dès que l'état global n'est pas sans risque à cause d'envois en attente ; garder le nuage plein/contour et le point d'alerte de la veille tels quels. Un état attention (échec / manque d'espace) peut reprendre le point ou la flèche ; au choix du développeur, tant qu'il se distingue de « synchronisé ».
+- Menu (`Presence.makeMenu`) : une première ligne désactivée avec l'état global, par exemple `✓ Tout est synchronisé — déconnexion sans risque` ou `↑ 3 fichiers en cours d'envoi (Dropbox)`, puis un séparateur, puis les éléments actuels. Le menu est reconstruit à chaque clic, il est donc à jour à l'ouverture. L'icône se rafraîchit quand `SyncStatus` publie.
+- Infobulle de l'icône : la même ligne globale.
 
-### 5. Protected unmount, quit and auto-update
+### 5. Démontage, sortie et mise à jour protégés
 
-Protection lives in one place: a "safe unmount" step in `Mounter` that every caller goes through. The callers are the card "…" menu, the menu bar item, quit, delete account and re-authorize, which all call `Mounter.unmount` today. Each caller decides what the panel offers.
+La protection vit à un seul endroit : une étape de « démontage sûr » dans `Mounter`, par laquelle passent tous les appelants. Ce sont le menu « … » de la carte, l'élément de la barre des menus, quitter, supprimer le compte et réautoriser, qui appellent tous `Mounter.unmount` aujourd'hui. Chaque appelant décide de ce que propose le panneau.
 
-**Unmount** (card "…" menu and menu bar item):
-- If the account has queued or in-progress uploads, do not eject yet. First call rc `vfs/queue-set-expiry` (expiry 0 for each queued item, or equivalent) so pending uploads start immediately instead of waiting out the write-back delay.
-- Show a small wait panel: "Uploading 3 files to Dropbox…" with the remaining count and a **Stop anyway** button. When the count reaches 0 (and nothing is errored), eject automatically and close the panel.
-- **Stop anyway**: eject immediately, and **do not purge** the cache — unsent files stay and rclone uploads them on the next mount of that account.
-- If uploads have **failed** (errored > 0), the panel says so and offers **Stop anyway** (cache kept) or **Retry/keep waiting**; it never auto-ejects into a purge.
-- If rc does not answer, treat as "unknown": warn and offer **Stop anyway** (cache kept) rather than assuming it is synced.
+**Démonter** (menu « … » de la carte et élément de la barre des menus) :
+- Si le compte a des envois en attente ou en cours, ne pas éjecter tout de suite. D'abord appeler rc `vfs/queue-set-expiry` (expiration 0 pour chaque élément en attente, ou équivalent) pour que les envois partent immédiatement au lieu d'attendre le délai d'écriture différée.
+- Afficher un petit panneau d'attente : « Envoi de 3 fichiers vers Dropbox… » avec le nombre restant et un bouton **Arrêter quand même**. Quand le nombre atteint 0 (et que rien n'est en échec), éjecter automatiquement et fermer le panneau.
+- **Arrêter quand même** : éjecter immédiatement, et **ne pas vider** le cache — les fichiers non envoyés restent et rclone les envoie au prochain montage de ce compte.
+- Si des envois ont **échoué** (en échec > 0), le panneau le dit et propose **Arrêter quand même** (cache conservé) ou **Réessayer / continuer d'attendre** ; il n'éjecte jamais automatiquement vers un vidage.
+- Si rc ne répond pas, traiter comme « inconnu » : avertir et proposer **Arrêter quand même** (cache conservé) plutôt que supposer que tout est synchronisé.
 
-**Cache purge rule** (minimal mode): purge on unmount **only** when the last rc answer before stopping showed queued = 0, in progress = 0, errored = 0. Otherwise keep the folder and mark the account **unsent kept**. A kept cache is purged at the next clean unmount of that account (the normal rule, applied again). *(Builder's call, settled in review.)*
+**Règle de vidage du cache** (mode minimal) : vider au démontage **seulement** si la dernière réponse rc avant l'arrêt indiquait en attente = 0, en cours = 0, en échec = 0. Sinon garder le dossier et marquer le compte **non envoyés conservés**. Un cache conservé est vidé au prochain démontage propre de ce compte (la règle normale, appliquée à nouveau). *(Choix du développeur, tranché à la relecture.)*
 
-**Quit**, when the user chooses it (menu bar Quit, ⌘Q, the app menu): `applicationShouldTerminate` shows the same panel, covering all accounts ("Uploading 5 files (Dropbox, Google Drive)…"). Its buttons:
-- **Stop anyway**: unmount everything, keep caches that still hold unsent files, quit.
-- **Cancel**: don't quit (`reply(toApplicationShouldTerminate: false)`).
+**Quitter**, à la demande de l'utilisateur (Quitter dans la barre des menus, ⌘Q, menu de l'appli) : `applicationShouldTerminate` affiche le même panneau, pour tous les comptes (« Envoi de 5 fichiers (Dropbox, Google Drive)… »). Ses boutons :
+- **Arrêter quand même** : tout démonter, garder les caches qui contiennent encore des fichiers non envoyés, quitter.
+- **Annuler** : ne pas quitter (`reply(toApplicationShouldTerminate: false)`).
 
-When everything is synced, the app unmounts everything and quits by itself. A healing or unknown account can't report progress, so the panel says so and **Stop anyway** stays available. The app never waits on it forever without telling you.
+Quand tout est synchronisé, l'appli démonte tout et quitte d'elle-même. Un compte en reconnexion ou inconnu ne peut pas indiquer sa progression : le panneau le dit et **Arrêter quand même** reste disponible. L'appli n'attend jamais indéfiniment sans le dire.
 
-**Logout / shutdown / restart** *(user decision)*: tell these apart from a normal quit using the Apple event's quit reason (`kAEQuitReason` on the current Apple event). Show the same panel, but hold shutdown for **at most ~30 seconds**. After that, quit as if **Stop anyway** had been clicked: unsent files stay in the cache and the account is marked **unsent kept**. No Cancel button here.
+**Fermeture de session / extinction / redémarrage** *(décision de l'utilisateur)* : les distinguer d'une sortie normale grâce à la raison de sortie de l'événement Apple (`kAEQuitReason` sur l'événement Apple courant). Afficher le même panneau, mais retenir l'extinction **au plus ~30 secondes**. Ensuite, quitter comme si **Arrêter quand même** avait été choisi : les fichiers non envoyés restent dans le cache et le compte est marqué **non envoyés conservés**. Pas de bouton Annuler ici.
 
-**Delete account** *(user decision: warn only)*: if the account has queued, in-progress or failed uploads, or is marked unsent kept, the delete confirmation shows a warning: "N files haven't been uploaded yet and will be lost." **Delete** goes ahead and **Cancel** aborts. There's no waiting panel. Deleting removes the account's cache folder and its unsent-kept flag, whatever they contain.
+**Supprimer le compte** *(décision de l'utilisateur : avertir seulement)* : si le compte a des envois en attente, en cours ou en échec, ou est marqué non envoyés conservés, la confirmation de suppression affiche un avertissement : « N fichiers n'ont pas encore été envoyés et seront perdus. » **Supprimer** poursuit et **Annuler** abandonne. Pas de panneau d'attente. La suppression efface le dossier de cache du compte et son indicateur non envoyés conservés, quel que soit leur contenu.
 
-**Re-authorize** (edit sheet → `reauthorize()`): this switches the account to a **new rclone remote name** and deletes the old one. rclone's cache path includes the remote name, so files still waiting under the old name would never upload. Before switching, re-authorize waits for that account's uploads to finish. The sheet shows "Uploading N files before switching…" in its busy state, with **Cancel**, which aborts the re-authorization and leaves the old remote alone. Failed uploads block the switch with a message; the user can cancel or retry. *(Settled in review.)*
+**Réautoriser** (feuille de modification → `reauthorize()`) : cela fait passer le compte à un **nouveau nom de remote rclone** et supprime l'ancien. Le chemin du cache de rclone contient le nom du remote : les fichiers encore en attente sous l'ancien nom ne seraient jamais envoyés. Avant de basculer, la réautorisation attend la fin des envois de ce compte. La feuille affiche « Envoi de N fichiers avant de basculer… » dans son état occupé, avec **Annuler**, qui abandonne la réautorisation et laisse l'ancien remote intact. Des envois en échec bloquent la bascule avec un message ; l'utilisateur peut annuler ou réessayer. *(Tranché à la relecture.)*
 
-**Auto-update**:
-- The updater's `busy` closure (App.swift) also returns true while any account has queued, in-progress or failed uploads. Automatic installs then wait for the next check.
-- A **manual "Install"** skips the upload part of the busy check. It keeps the starting/healing part. Before it swaps the app, it goes through the same panel as a user quit.
-- **Install stays blocked today:** `Updater.install()` currently stops at `guard !isBusy()` and checks again before `swapAndRelaunch`. The upload part therefore has to be left out of both checks for manual installs.
-- **Script timing:** `swapAndRelaunch` must launch `swap.sh` only once the app is really quitting (uploads finished, or Stop anyway). If the user picks **Cancel**, no script is left waiting to replace the app at some later quit.
-- **Forced exit:** the 1-second `exit(0)` fallback must not fire while the panel is open. Arm it only after the quit has been confirmed.
+**Mise à jour automatique** :
+- La fonction `busy` du programme de mise à jour (App.swift) renvoie aussi vrai tant qu'un compte a des envois en attente, en cours ou en échec. Les installations automatiques attendent alors la vérification suivante.
+- Une **installation manuelle** (« Installer ») ignore la partie « envois » de ce contrôle. Elle garde la partie démarrage / reconnexion. Avant de remplacer l'appli, elle passe par le même panneau qu'une sortie demandée par l'utilisateur.
+- **L'installation est bloquée aujourd'hui :** `Updater.install()` s'arrête sur `guard !isBusy()` et revérifie avant `swapAndRelaunch`. La partie « envois » doit donc être exclue des deux contrôles pour les installations manuelles.
+- **Moment du script :** `swapAndRelaunch` ne doit lancer `swap.sh` qu'une fois la sortie vraiment engagée (envois terminés, ou Arrêter quand même). Si l'utilisateur choisit **Annuler**, aucun script ne doit rester en attente pour remplacer l'appli lors d'une sortie ultérieure.
+- **Sortie forcée :** le `exit(0)` de secours après 1 seconde ne doit pas se déclencher tant que le panneau est ouvert. Ne l'armer qu'une fois la sortie confirmée.
 
-**Healing** (automatic remount): unchanged — it already does not purge the cache, and rclone resumes queued uploads on restart.
+**Reconnexion automatique** : inchangée — elle ne vide déjà pas le cache, et rclone reprend les envois en attente au redémarrage.
 
-### 6. Settings
+### 6. Réglages
 
-- New checkbox in the General card: "Show sync status bar" (fr/en/es/it), stored in UserDefaults via `@AppStorage`, default **on**.
-- The checkbox only hides the bar. The menu bar indicator and the unmount/quit protection always stay on.
+- Nouvelle case dans la carte Général : « Afficher la barre d'état de synchronisation » (fr/en/es/it), enregistrée dans UserDefaults par `@AppStorage`, cochée par défaut.
+- La case masque seulement la barre. L'indicateur de la barre des menus et la protection au démontage / à la sortie restent toujours actifs.
 
-### 7. Text
+### 7. Textes
 
-All new strings go into `Sources/L10n.swift` in the four languages. Expected keys (names are the builder's call): bar states (synced, uploading N, failed N, unknown, no drive mounted), global safe / not safe, menu line, wait panel title/body/remaining count, Stop anyway, keep waiting, failed-uploads message, settings checkbox.
+Tous les nouveaux textes vont dans `Sources/L10n.swift`, dans les quatre langues. Clés attendues (noms au choix du développeur) : états de la barre (synchronisé, N en envoi, N en échec, inconnu, aucun disque monté), global sans risque / déconseillé, ligne du menu, titre / texte / nombre restant du panneau d'attente, Arrêter quand même, continuer d'attendre, message d'échec des envois, case des Réglages.
 
-## Constraints
+## Contraintes
 
-- macOS 14+, Swift 5 mode, built with `swiftc` from `build_app.sh` (no Xcode project). Note: with macOS 27.3 Command Line Tools the `@State` macro plugin is missing; building currently needs `SDKROOT=…/MacOSX26.5.sdk` or full Xcode.
-- No new dependencies; use `URLSession` for rc calls.
-- rc endpoint bound to `127.0.0.1` only, authenticated, random password per mount, never persisted.
-- Follow the existing Socle design system and code style (compact SwiftUI, French comments in code).
+- macOS 14+, mode Swift 5, compilé par `swiftc` depuis `build_app.sh` (pas de projet Xcode). Remarque : avec les Command Line Tools de macOS 27.3, le greffon de la macro `@State` manque ; la compilation demande pour l'instant `SDKROOT=…/MacOSX26.5.sdk` ou Xcode complet.
+- Aucune nouvelle dépendance ; `URLSession` pour les appels rc.
+- Point d'accès rc lié à `127.0.0.1` seulement, authentifié, mot de passe aléatoire par montage, jamais enregistré.
+- Suivre le système de design Socle et le style du code (SwiftUI compact, commentaires en français).
 
-## Left to the builder
+## Laissé au développeur
 
-- Exact polling intervals and backoff, within "light enough not to be noticed".
-- Exact visual treatment of bar items and icon badge, within Socle styling.
-- How the wait panel is presented (sheet on the main window vs. a small standalone window when the window is closed — it must work when unmounting from the menu bar with the window closed).
-- Overflow when many accounts are mounted (truncate names, scroll, or collapse to a count).
-- Whether `vfs/queue` is polled continuously or only for tooltips and the wait panel.
+- Intervalles d'interrogation et temporisations exacts, dans la limite de « assez léger pour passer inaperçu ».
+- Rendu exact des éléments de la barre et de la pastille de l'icône, dans le style Socle.
+- Présentation du panneau d'attente (feuille sur la fenêtre principale ou petite fenêtre indépendante quand la fenêtre est fermée — il doit fonctionner lors d'un démontage depuis la barre des menus, fenêtre fermée).
+- Débordement quand beaucoup de comptes sont montés (noms tronqués, défilement, ou regroupement en un nombre).
+- Interrogation de `vfs/queue` en continu, ou seulement pour les infobulles et le panneau d'attente.
