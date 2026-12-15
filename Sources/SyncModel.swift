@@ -1,0 +1,102 @@
+// mCLOUD — état de synchronisation : décodage des réponses rclone (rc) et règles de décision, sans interface.
+import Foundation
+
+private func int64(_ v: Any?) -> Int64 { (v as? NSNumber)?.int64Value ?? 0 }
+private func object(_ data: Data) -> [String: Any]? { try? JSONSerialization.jsonObject(with: data) as? [String: Any] }
+
+/// Réponse vfs/stats (objet "diskCache").
+struct VfsStats: Equatable {
+    var queued: Int; var inProgress: Int; var errored: Int
+    var bytesUsed: Int64; var files: Int; var outOfSpace: Bool
+    static func parse(_ data: Data) -> VfsStats? {
+        guard let c = object(data)?["diskCache"] as? [String: Any] else { return nil }
+        return VfsStats(queued: Int(int64(c["uploadsQueued"])), inProgress: Int(int64(c["uploadsInProgress"])),
+                        errored: Int(int64(c["erroredFiles"])), bytesUsed: int64(c["bytesUsed"]),
+                        files: Int(int64(c["files"])), outOfSpace: c["outOfSpace"] as? Bool ?? false)
+    }
+}
+
+struct Transfer: Equatable { var name: String; var percentage: Int; var size: Int64 }
+
+/// Réponse core/stats ("transferring" absent = vide).
+struct CoreStats: Equatable {
+    var speed: Double; var transferring: [Transfer]
+    static func parse(_ data: Data) -> CoreStats? {
+        guard let o = object(data), let speed = (o["speed"] as? NSNumber)?.doubleValue else { return nil }
+        let t = (o["transferring"] as? [[String: Any]] ?? []).map {
+            Transfer(name: $0["name"] as? String ?? "", percentage: Int(int64($0["percentage"])), size: int64($0["size"]))
+        }
+        return CoreStats(speed: speed, transferring: t)
+    }
+}
+
+/// Réponse vfs/queue (tableau "queue").
+struct QueueItem: Equatable {
+    var id: Int64; var name: String; var uploading: Bool
+    static func parseList(_ data: Data) -> [QueueItem]? {
+        guard let q = object(data)?["queue"] as? [[String: Any]] else { return nil }
+        return q.map { QueueItem(id: int64($0["id"]), name: $0["name"] as? String ?? "", uploading: $0["uploading"] as? Bool ?? false) }
+    }
+}
+
+enum SyncState: Equatable {
+    case synced
+    case uploading(pending: Int, speed: Double)
+    case attention(failed: Int, outOfSpace: Bool)
+    case unknown
+    case unsentKept(Int)            // fichiers non envoyés conservés dans le cache (arrêt forcé)
+    var isSafe: Bool { self == .synced }
+}
+
+enum WaitOutcome: Equatable { case done, waiting, blocked, timedOut }
+
+enum SyncRules {
+    static let maxMisses = 2
+    static let systemQuitLimit: TimeInterval = 30
+
+    static func pending(_ v: VfsStats) -> Int { v.queued + v.inProgress }
+
+    /// Inconnu si rc n'a jamais répondu ou trop d'échecs de suite ; l'échec prime sur l'envoi.
+    static func state(vfs: VfsStats?, speed: Double, misses: Int) -> SyncState {
+        guard let v = vfs, misses <= maxMisses else { return .unknown }
+        if v.errored > 0 || v.outOfSpace { return .attention(failed: v.errored, outOfSpace: v.outOfSpace) }
+        let p = pending(v)
+        return p > 0 ? .uploading(pending: p, speed: speed) : .synced
+    }
+
+    static func globalSafe(_ states: [SyncState]) -> Bool { states.allSatisfy { $0.isSafe } }
+
+    /// Vider le cache seulement si on sait qu'il ne contient rien d'à envoyer.
+    static func shouldPurge(last: VfsStats?, misses: Int) -> Bool {
+        guard let v = last, misses <= maxMisses else { return false }
+        return pending(v) == 0 && v.errored == 0
+    }
+
+    static func waitStep(_ states: [SyncState], elapsed: TimeInterval, limit: TimeInterval?) -> WaitOutcome {
+        if globalSafe(states) { return .done }
+        if let l = limit, elapsed >= l { return .timedOut }
+        if states.contains(where: { if case .attention = $0 { return true } else { return false } }) { return .blocked }
+        return .waiting
+    }
+}
+
+enum QuitKind: Equatable {
+    case user, system
+    static let reasonKeyword: UInt32 = 0x7768793F      // kAEQuitReason, 'why?'
+    private static let systemReasons: Set<UInt32> = Set(["logo", "rlgo", "rrst", "rest", "shut", "rsdn"].map {
+        $0.utf8.reduce(0) { $0 << 8 | UInt32($1) }
+    })
+    static func from(reason: UInt32?) -> QuitKind {
+        guard let r = reason else { return .user }
+        return systemReasons.contains(r) ? .system : .user
+    }
+}
+
+/// Nombre de fichiers non envoyés conservés par compte (persiste entre deux lancements).
+struct UnsentLedger {
+    let defaults: UserDefaults
+    private func key(_ id: UUID) -> String { "unsent.\(id.uuidString)" }
+    func count(_ id: UUID) -> Int { defaults.integer(forKey: key(id)) }
+    func set(_ id: UUID, _ n: Int) { defaults.set(n, forKey: key(id)) }
+    func clear(_ id: UUID) { defaults.removeObject(forKey: key(id)) }
+}
