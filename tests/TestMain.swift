@@ -25,6 +25,9 @@ func check(_ cond: Bool, _ msg: String, file: String = #file, line: Int = #line)
             ("testWaitUnknownKeepsWaiting", testWaitUnknownKeepsWaiting),
             ("testQuitKind", testQuitKind),
             ("testLedgerPersists", testLedgerPersists),
+            ("testRcStatsAndQueue", testRcStatsAndQueue),
+            ("testRcBadPassword", testRcBadPassword),
+            ("testRcClosedPort", testRcClosedPort),
         ]
         for (_, t) in tests { await t() }
         print("\(tests.count) tests, \(failures) échecs")
