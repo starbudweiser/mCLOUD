@@ -83,3 +83,12 @@ func testCloseDecision() {
     check(SyncRules.closeDecision(last: nil, lastKnown: 4, cacheHasFiles: true) == (false, 4), "sans lecture : dernier nombre connu")
     check(SyncRules.closeDecision(last: nil, lastKnown: 4, cacheHasFiles: false) == (false, nil), "sans lecture, cache vide : rien")
 }
+func testUnsentCount() {
+    var v = VfsStats(queued: 2, inProgress: 1, errored: 1, bytesUsed: 0, files: 0, outOfSpace: false)
+    check(SyncRules.unsentCount(state: .uploading(pending: 3, speed: 0), vfs: v) == 4, "file + échecs")
+    v = VfsStats(queued: 0, inProgress: 0, errored: 0, bytesUsed: 0, files: 0, outOfSpace: false)
+    check(SyncRules.unsentCount(state: .synced, vfs: v) == 0, "synchronisé")
+    check(SyncRules.unsentCount(state: .unsentKept(5), vfs: nil) == 5, "conservés")
+    check(SyncRules.unsentCount(state: .unknown, vfs: v) == 1, "inconnu : 1")
+    check(SyncRules.unsentCount(state: nil, vfs: nil) == 0, "arrêté propre")
+}

@@ -26,6 +26,7 @@ func check(_ cond: Bool, _ msg: String, file: String = #file, line: Int = #line)
             ("testWaitUnknownKeepsWaiting", testWaitUnknownKeepsWaiting),
             ("testQuitKind", testQuitKind),
             ("testLedgerPersists", testLedgerPersists),
+            ("testUnsentCount", testUnsentCount),
             ("testRcStatsAndQueue", testRcStatsAndQueue),
             ("testRcBadPassword", testRcBadPassword),
             ("testRcClosedPort", testRcClosedPort),

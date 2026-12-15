@@ -56,6 +56,16 @@ enum SyncRules {
 
     static func pending(_ v: VfsStats) -> Int { v.queued + v.inProgress }
 
+    /// Fichiers non envoyés d'un compte, pour avertir avant suppression : file + échecs si monté, n si conservés, 1 si inconnu.
+    static func unsentCount(state: SyncState?, vfs: VfsStats?) -> Int {
+        if let v = vfs, state != .unknown { return pending(v) + v.errored }
+        switch state {
+        case .unsentKept(let n)?: return n
+        case .unknown?: return 1
+        default: return 0
+        }
+    }
+
     /// Inconnu si rc n'a jamais répondu ou trop d'échecs de suite ; l'échec prime sur l'envoi.
     static func state(vfs: VfsStats?, speed: Double, misses: Int) -> SyncState {
         guard let v = vfs, misses <= maxMisses else { return .unknown }

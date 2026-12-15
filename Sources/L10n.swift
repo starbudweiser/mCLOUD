@@ -131,6 +131,8 @@ enum Lang {
         ("wait.failed", "Certains envois ont échoué. rclone réessaie ; vous pouvez attendre ou arrêter (les fichiers restent sur ce Mac et partiront au prochain montage).", "Some uploads failed. rclone is retrying; you can wait or stop (the files stay on this Mac and will upload on the next mount).", "Algunos envíos han fallado. rclone lo vuelve a intentar; puede esperar o detener (los archivos se quedan en este Mac y se enviarán en el próximo montaje).", "Alcuni invii non sono riusciti. rclone riprova; puoi attendere o fermare (i file restano su questo Mac e partiranno al prossimo montaggio)."),
         ("wait.unknown", "%@ ne répond pas pour l'instant.", "%@ isn't responding right now.", "%@ no responde por ahora.", "%@ non risponde al momento."),
         ("wait.stop", "Arrêter quand même", "Stop anyway", "Detener de todos modos", "Ferma comunque"),
+        ("edit.delete.unsent", "%d fichier(s) n'ont pas encore été envoyés et seront perdus.", "%d file(s) haven't been uploaded yet and will be lost.", "%d archivo(s) aún no se han enviado y se perderán.", "%d file non sono ancora stati inviati e andranno persi."),
+        ("reauth.waiting", "Envoi de %d fichier(s) avant de basculer…", "Uploading %d file(s) before switching…", "Enviando %d archivo(s) antes de cambiar…", "Invio di %d file prima del passaggio…"),
         ("wait.cancel", "Annuler", "Cancel", "Cancelar", "Annulla"),
         ("set.statusbar", "Afficher la barre d'état de synchronisation", "Show sync status bar", "Mostrar la barra de estado de sincronización", "Mostra la barra di stato della sincronizzazione"),
         ("set.engine", "Moteur de connexion : rclone %@", "Connection engine: rclone %@", "Motor de conexión: rclone %@", "Motore di connessione: rclone %@"),

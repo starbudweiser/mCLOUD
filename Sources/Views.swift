@@ -255,6 +255,8 @@ struct EditAccountView: View {
     @State private var clientSecret = ""
     @State private var busy = false
     @State private var error = ""
+    @State private var waitText = ""          // réautorisation en attente des envois
+    @State private var waitCancel = CancelFlag()
     init(account: Account) { _account = State(initialValue: account) }
 
     var body: some View {
@@ -283,7 +285,8 @@ struct EditAccountView: View {
                 HStack {
                     Button(L("edit.oauth.apply")) { reauthorize() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(140)
                         .disabled(busy || clientID.trimmingCharacters(in: .whitespaces).isEmpty || clientSecret.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if busy { ProgressView().controlSize(.small); Text(L("add.connecting")).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted) }
+                    if busy { ProgressView().controlSize(.small); Text(waitText.isEmpty ? L("add.connecting") : waitText).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted).lineLimit(3) }
+                    if busy && !waitText.isEmpty { Button(L("wait.cancel")) { waitCancel.on = true }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(110) }
                     if account.provider == "gdrive" { Spacer(); Link(L("edit.oauth.guide"), destination: URL(string: "https://rclone.org/drive/#making-your-own-client-id")!).socle(Socle.T.meta) }
                 }
                 if !error.isEmpty { Text(error).socle(Socle.T.meta).foregroundStyle(Socle.C.danger).lineLimit(3) }
@@ -301,10 +304,18 @@ struct EditAccountView: View {
         .padding(Socle.M.space5).frame(width: oauthProvider == nil ? 520 : 700, height: oauthProvider == nil ? 400 : 430).background(Socle.C.surface)
         .confirmationDialog(L("edit.delete.confirm"), isPresented: $confirm) {
             Button(L("edit.delete"), role: .destructive) {
-                Task { await Mounter.shared.unmount(account); await Rclone.deleteRemote(account.remote); Store.shared.remove(account); dismiss() }
+                Task { await Mounter.shared.discard(account); await Rclone.deleteRemote(account.remote); Store.shared.remove(account); dismiss() }
             }
+        } message: {
+            let n = unsentCount
+            if n > 0 { Text(L("edit.delete.unsent", n)) }
         }
         .interactiveDismissDisabled(busy)
+    }
+
+    /// Fichiers qui seraient perdus à la suppression.
+    private var unsentCount: Int {
+        SyncRules.unsentCount(state: SyncStatus.shared.state(account), vfs: SyncStatus.shared.live[account.id]?.vfs)
     }
 
     /// Comptes autorisés par le navigateur qui acceptent un identifiant d'application personnel (sans autre champ obligatoire).
@@ -325,6 +336,21 @@ struct EditAccountView: View {
                 try await Rclone.createRemote(name: remote, provider: p, values: values) { _ in nil }
                 let wasOn: Bool
                 if case .on = Mounter.shared.states[account.id] { wasOn = true } else { wasOn = false }
+                if wasOn {
+                    // les fichiers en file portent l'ancien nom de remote dans le cache : on attend qu'ils partent avant de basculer
+                    waitCancel.on = false
+                    waitText = L("reauth.waiting", 0)
+                    let flag = waitCancel
+                    let r = await SyncWait.loop([account], limit: nil, update: { o, n in
+                        waitText = o == .blocked ? L("wait.failed") : L("reauth.waiting", n)
+                    }, cancelled: { flag.on })
+                    waitText = ""
+                    if r != .synced {
+                        await Rclone.deleteRemote(remote)
+                        busy = false
+                        return
+                    }
+                }
                 await Mounter.shared.unmount(account)
                 let old = account.remote
                 account.remote = remote
@@ -339,6 +365,9 @@ struct EditAccountView: View {
         }
     }
 }
+
+/// Drapeau d'annulation partagé avec la boucle d'attente.
+final class CancelFlag { var on = false }
 
 // MARK: Veille
 

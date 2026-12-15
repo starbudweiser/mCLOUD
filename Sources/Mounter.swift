@@ -103,6 +103,17 @@ final class Mounter: ObservableObject {
         states[a.id] = .off
     }
 
+    /// Suppression du compte : éjecte, arrête rclone et efface tout, cache compris, même s'il reste des envois (l'utilisateur a été prévenu).
+    func discard(_ a: Account) async {
+        wanted.remove(a.id)
+        if case .on(let path) = state(a) { await Self.eject(path) }
+        stop(a.id)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        purgeCache(a)
+        SyncStatus.shared.ledger.clear(a.id)
+        states[a.id] = nil
+    }
+
     /// Démonter après la fin des envois (panneau d'attente) ; un second appel pendant l'attente ne fait rien.
     /// Après Arrêter quand même, `unmount` garde le cache et note les fichiers non envoyés.
     func safeUnmount(_ a: Account) async {
