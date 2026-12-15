@@ -101,7 +101,7 @@ struct AccountsView: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
-                    if case .on = st { Button(L("acc.unmount")) { Task { await mounter.unmount(a) } } }
+                    if case .on = st { Button(L("acc.unmount")) { Task { await mounter.safeUnmount(a) } } }
                     Button(L("acc.edit")) { editing = a }
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 36)

@@ -19,6 +19,7 @@ final class Mounter: ObservableObject {
     private var monitor: NWPathMonitor?
     private var online = true
     private var loop: Task<Void, Never>?
+    private var unmounting: Set<UUID> = []   // attentes de fin d'envoi en cours (un seul panneau par compte)
 
     func state(_ a: Account) -> MountState { states[a.id] ?? .off }
     var anyActive: Bool { states.values.contains { if case .off = $0 { return false }; return true } }
@@ -100,6 +101,15 @@ final class Mounter: ObservableObject {
         if d.purge, a.cacheMode == "minimal" { purgeCache(a) }
         if let n = d.mark { SyncStatus.shared.ledger.set(a.id, n) }
         states[a.id] = .off
+    }
+
+    /// Démonter après la fin des envois (panneau d'attente) ; un second appel pendant l'attente ne fait rien.
+    /// Après Arrêter quand même, `unmount` garde le cache et note les fichiers non envoyés.
+    func safeUnmount(_ a: Account) async {
+        guard unmounting.insert(a.id).inserted else { return }
+        defer { unmounting.remove(a.id) }
+        _ = await SyncWait.until([a], mode: .unmount)
+        await unmount(a)
     }
 
     func unmountAll() async { for a in Store.shared.accounts where wanted.contains(a.id) || procs[a.id] != nil { await unmount(a) } }

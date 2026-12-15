@@ -159,7 +159,7 @@ final class Presence: NSObject {
 
     @objc private func toggle(_ s: NSMenuItem) {
         guard let id = s.representedObject as? UUID, let a = Store.shared.accounts.first(where: { $0.id == id }) else { return }
-        Task { if case .on = Mounter.shared.state(a) { await Mounter.shared.unmount(a) } else { await Mounter.shared.mount(a) } }
+        Task { if case .on = Mounter.shared.state(a) { await Mounter.shared.safeUnmount(a) } else { await Mounter.shared.mount(a) } }
     }
     @objc private func chooseMode(_ s: NSMenuItem) {
         guard let raw = s.representedObject as? String, let mode = IconMode(rawValue: raw) else { return }
