@@ -1,4 +1,4 @@
-// mCLOUD — barre d'état de synchronisation (bas de la fenêtre) : un élément par disque, verdict global à droite.
+// mCLOUD — barre d'état de synchronisation (bas de la fenêtre) : verdict global seulement ; le détail par compte est sur chaque carte.
 import SwiftUI
 
 struct StatusBar: View {
@@ -7,31 +7,20 @@ struct StatusBar: View {
     @ObservedObject private var mounter = Mounter.shared   // état inconnu / non envoyés dépendent du montage
 
     var body: some View {
-        let items = store.accounts.compactMap { a in sync.state(a).map { (a, $0) } }
+        let states = store.accounts.compactMap { sync.state($0) }
         HStack(spacing: Socle.M.space3) {
-            if items.isEmpty {
+            if states.isEmpty {
                 Text(L("sync.none")).socle(Socle.T.meta).foregroundStyle(Socle.C.textSubtle)
             } else {
-                ForEach(items, id: \.0.id) { a, s in item(a, s) }
+                verdict(states)
             }
-            Spacer(minLength: Socle.M.space3)
-            if !items.isEmpty { verdict(items.map { $0.1 }).layoutPriority(1) }   // jamais rogné par les comptes
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, Socle.M.space4)
         .frame(height: 32)
         .frame(maxWidth: .infinity)
         .background(Socle.C.surface)
         .overlay(alignment: .top) { Rectangle().fill(Socle.C.border).frame(height: 1) }
-    }
-
-    private func item(_ a: Account, _ s: SyncState) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: Providers.find(a.provider)?.symbol ?? "cloud").foregroundStyle(Socle.C.textMuted)
-            Text(a.name).socle(Socle.T.meta)
-            Text(SyncLabel.text(s, sync.live[a.id])).socle(Socle.T.meta).foregroundStyle(SyncLabel.color(s))
-        }
-        .lineLimit(1)
-        .help(SyncLabel.tip(s, sync.live[a.id]))
     }
 
     @ViewBuilder private func verdict(_ states: [SyncState]) -> some View {
@@ -45,9 +34,13 @@ struct StatusBar: View {
     }
 }
 
-/// Libellé, couleur et bulle d'un état de synchronisation : partagés par la barre d'état et les cartes de compte.
+/// Libellé, couleur et bulle de l'état de synchronisation d'un compte, affichés sur sa carte.
 enum SyncLabel {
-    static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+    /// « 0 Ko » plutôt que « Zéro Ko » pour un cache vide.
+    static func bytes(_ n: Int64) -> String {
+        let f = ByteCountFormatter(); f.countStyle = .file; f.allowsNonnumericFormatting = false
+        return f.string(fromByteCount: n)
+    }
 
     static func text(_ s: SyncState, _ l: LiveSync?) -> String {
         switch s {

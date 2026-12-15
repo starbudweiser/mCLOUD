@@ -76,15 +76,19 @@ Vérifié avec le rclone v1.76.1 embarqué : `serve webdav … --rc --rc-addr 12
 ### 3. Barre d'état en bas (fenêtre principale)
 
 - Une barre fine en bas de `RootView`, visible sur tous les onglets, stylée avec les jetons Socle (`Socle.C`, `Socle.T.meta`, etc.) comme le reste de l'interface.
-- À gauche et au centre : un élément compact par compte monté — symbole du service, nom du compte et son état (`✓ synchronisé · cache 120 Mo`, `↑ 3 en attente · 2,1 Mo/s`, `⚠ 2 en échec`). À droite : l'état global (`✓ Déconnexion sans risque` / `↑ Synchronisation… déconnexion déconseillée`).
-- Au survol d'un compte, une infobulle détaille : fichiers en cours de transfert avec leur pourcentage, noms des fichiers en attente (les premiers), taille du cache et nombre de fichiers.
-- Masquée quand la case des Réglages est décochée. Quand aucun compte n'est monté, la barre affiche seulement un neutre « Aucun disque monté » (ou reste vide) plutôt que de disparaître, pour que la mise en page ne saute pas.
+- La barre n'affiche que l'état global (`✓ Déconnexion sans risque` / `↑ Synchronisation… déconnexion déconseillée`).
+- L'état de chaque compte s'affiche sur sa carte, dans l'onglet Comptes, au-dessus de l'état du montage (`synchronisé · cache 120 Mo`, `↑ 3 en attente · 2,1 Mo/s`, `2 en échec`). Au survol, une infobulle détaille : fichiers en cours de transfert avec leur pourcentage, noms des fichiers en attente (les premiers), taille du cache et nombre de fichiers.
+- Masquée quand la case des Réglages est décochée (les cartes gardent leur état). Quand aucun compte n'est monté, la barre affiche un neutre « Aucun disque monté » plutôt que de disparaître, pour que la mise en page ne saute pas.
 - Aspect approximatif :
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ ☁ Google Drive  ✓ synchronisé · 120 Mo │ ☁ Dropbox  ↑ 3 en attente · 2,1 Mo/s │  ↑ Déconnexion déconseillée │
-└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌─ Photos ─────────────── ⋯ ┐ ┌─ Archives ─────────────── ⋯ ┐
+│ ↑ 3 en attente · 2,1 Mo/s │ │ synchronisé · cache 120 Mo  │
+│ ● Monté          [Ouvrir] │ │ ● Monté           [Ouvrir]  │
+└───────────────────────────┘ └─────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ ↑ Synchronisation… déconnexion déconseillée              │
+└──────────────────────────────────────────────────────────┘
 ```
 
 ### 4. Icône de la barre des menus et son menu

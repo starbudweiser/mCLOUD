@@ -189,7 +189,7 @@ enum SyncWait {
         else if !mute.isEmpty { m.detail = L("wait.unknown", mute.joined(separator: ", ") as NSString); m.alert = true }
         else {
             let speed = busy.compactMap { SyncStatus.shared.live[$0.id]?.core?.speed }.reduce(0, +)
-            m.detail = L("sync.uploading", n) + (speed > 0 ? " · " + ByteCountFormatter.string(fromByteCount: Int64(speed), countStyle: .file) + "/s" : "")
+            m.detail = L("sync.uploading", n) + (speed > 0 ? " · " + SyncLabel.bytes(Int64(speed)) + "/s" : "")
             m.alert = false
         }
     }
