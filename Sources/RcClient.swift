@@ -37,8 +37,13 @@ enum RcClient {
     static func expedite(_ ep: RcEndpoint) async -> Int {
         var n = 0
         for it in await queue(ep) ?? [] where !it.uploading {
-            if await call(ep, "vfs/queue-set-expiry", ["id": it.id, "expiry": 0, "relative": false]) != nil { n += 1 }
+            if await expedite(ep, item: it.id) { n += 1 }
         }
         return n
+    }
+
+    /// Avance l'envoi d'un seul élément de la file (expiration immédiate).
+    static func expedite(_ ep: RcEndpoint, item: Int64) async -> Bool {
+        await call(ep, "vfs/queue-set-expiry", ["id": item, "expiry": 0, "relative": false]) != nil
     }
 }

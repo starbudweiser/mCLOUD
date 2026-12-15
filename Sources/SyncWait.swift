@@ -49,7 +49,9 @@ enum SyncWait {
     /// Avance les envois, interroge chaque seconde, et ne montre le panneau que s'il reste quelque chose à attendre.
     static func until(_ accounts: [Account], mode: WaitMode) async -> WaitResult {
         let start = Date()                  // le délai d'extinction court dès l'appel
-        await kick(accounts)
+        let limit = mode == .quitSystem ? SyncRules.systemQuitLimit : nil
+        var sent: [UUID: Set<Int64>] = [:]
+        await kick(accounts, &sent, halt: { limit.map { Date().timeIntervalSince(start) >= $0 } == true })
         let first = outcome(accounts, elapsed: 0, limit: nil)
         if first == .done { return .synced }
         let model = WaitModel(mode: mode)
@@ -57,22 +59,25 @@ enum SyncWait {
         let window = makeWindow(model)
         open += 1; isShowing = true
         defer { window.orderOut(nil); window.close(); open -= 1; isShowing = open > 0 }
-        let limit = mode == .quitSystem ? SyncRules.systemQuitLimit : nil
         // délai dépassé (extinction) : run rend .stopAnyway, comme le bouton
-        return await run(accounts, start: start, limit: limit, update: { o, n in fill(model, accounts, o, n) }, stop: { model.choice })
+        return await run(accounts, start: start, limit: limit, sent: sent, update: { o, n in fill(model, accounts, o, n) }, stop: { model.choice })
     }
 
     /// Même boucle sans panneau (réautorisation) : `update` reçoit l'état à chaque tour, `cancelled` est lu à chaque tour.
     static func loop(_ accounts: [Account], limit: TimeInterval?, update: @escaping (WaitOutcome, Int) -> Void, cancelled: @escaping () -> Bool) async -> WaitResult {
         let start = Date()
-        await kick(accounts)
-        return await run(accounts, start: start, limit: limit, update: update, stop: { cancelled() ? .cancelled : nil })
+        var sent: [UUID: Set<Int64>] = [:]
+        await kick(accounts, &sent, halt: { cancelled() || Task.isCancelled || limit.map { Date().timeIntervalSince(start) >= $0 } == true })
+        return await run(accounts, start: start, limit: limit, sent: sent, update: update, stop: { cancelled() ? .cancelled : nil })
     }
 
     // MARK: Boucle
 
     /// `stop` rend le choix de l'utilisateur (nil = continuer) ; lu toutes les 100 ms pour que le bouton réponde aussitôt.
-    private static func run(_ accounts: [Account], start: Date, limit: TimeInterval?, update: (WaitOutcome, Int) -> Void, stop: () -> WaitResult?) async -> WaitResult {
+    private static func run(_ accounts: [Account], start: Date, limit: TimeInterval?, sent: [UUID: Set<Int64>], update: (WaitOutcome, Int) -> Void, stop: () -> WaitResult?) async -> WaitResult {
+        var sent = sent
+        // bouton, annulation ou délai dépassé : on interrompt le travail du tour pour répondre tout de suite
+        let halt = { stop() != nil || Task.isCancelled || limit.map { Date().timeIntervalSince(start) >= $0 } == true }
         while true {
             if let c = stop() { return c }
             if Task.isCancelled { return .cancelled }
@@ -88,16 +93,30 @@ enum SyncWait {
                 if let c = stop() { return c }
                 if Task.isCancelled { return .cancelled }
             }
-            // nouveaux fichiers arrivés en attente : on les fait partir aussi, sinon simple lecture
-            for a in accounts {
-                if SyncStatus.shared.live[a.id]?.queue.contains(where: { !$0.uploading }) == true { await SyncStatus.shared.expedite(a.id) }
-                else { await SyncStatus.shared.refresh(a.id) }
-            }
+            await work(accounts, &sent, halt: halt)
         }
     }
 
-    /// expedite interroge aussi rc juste après.
-    private static func kick(_ accounts: [Account]) async { for a in accounts { await SyncStatus.shared.expedite(a.id) } }
+    /// Premier tour : lecture de la file, puis avance de tout ce qui attend.
+    private static func kick(_ accounts: [Account], _ sent: inout [UUID: Set<Int64>], halt: () -> Bool) async {
+        for a in accounts { await SyncStatus.shared.refresh(a.id) }
+        await work(accounts, &sent, halt: halt)
+    }
+
+    /// Avance une seule fois chaque élément pas encore avancé (fichiers écrits pendant l'attente compris), puis relit l'état.
+    /// Un élément avancé mais en attente d'une place d'envoi reste `uploading: false` : `sent` évite de le renvoyer à chaque tour.
+    private static func work(_ accounts: [Account], _ sent: inout [UUID: Set<Int64>], halt: () -> Bool) async {
+        for a in accounts {
+            let done = sent[a.id] ?? []
+            for it in SyncStatus.shared.live[a.id]?.queue ?? [] where !it.uploading && !done.contains(it.id) {
+                if halt() { return }
+                sent[a.id, default: []].insert(it.id)      // noté même en cas d'échec : il partira au délai normal
+                await SyncStatus.shared.expedite(a.id, item: it.id)
+            }
+            if halt() { return }
+            await SyncStatus.shared.refresh(a.id)
+        }
+    }
 
     /// Compte arrêté (nil) ou non envoyés déjà conservés : rien qu'une attente puisse résoudre.
     private static func waitState(_ a: Account) -> SyncState {

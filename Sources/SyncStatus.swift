@@ -61,6 +61,12 @@ final class SyncStatus: ObservableObject {
         await refresh(id)
     }
 
+    /// Avance un seul élément de la file (sans relecture : l'appelant interroge ensuite).
+    func expedite(_ id: UUID, item: Int64) async {
+        guard let ep = endpoints[id] else { return }
+        _ = await RcClient.expedite(ep, item: item)
+    }
+
     /// Dernière interrogation avant l'arrêt, puis retrait du compte. `last` = nil si cet ultime appel a échoué (une lecture plus ancienne ne compte pas).
     func finish(_ id: UUID) async -> (last: VfsStats?, misses: Int) {
         let ok = await refresh(id)
