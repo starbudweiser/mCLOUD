@@ -13,6 +13,7 @@ enum Tab: CaseIterable { case accounts, watch, settings
 struct RootView: View {
     @ObservedObject private var veille = Veille.shared
     @State private var tab: Tab = .accounts
+    @AppStorage("showStatusBar") private var showStatusBar = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +34,7 @@ struct RootView: View {
                 case .settings: SettingsView()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showStatusBar { StatusBar() }
         }
         .background(Socle.C.bg)
         .ignoresSafeArea(.container, edges: .top)
@@ -393,6 +395,7 @@ struct SettingsView: View {
     @State private var finderOn = FIFinderSyncController.isExtensionEnabled
     @ObservedObject private var upd = Updater.shared
     @AppStorage("autoUpdate") private var auto = true
+    @AppStorage("showStatusBar") private var showStatusBar = true
 
     var body: some View {
         VStack(spacing: Socle.M.space3) {
@@ -400,6 +403,7 @@ struct SettingsView: View {
                     card(L("set.general")) {
                         Toggle(L("set.login"), isOn: $login).toggleStyle(.checkbox).socle(Socle.T.body)
                             .onChange(of: login) { on in do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }
+                        Toggle(L("set.statusbar"), isOn: $showStatusBar).toggleStyle(.checkbox).socle(Socle.T.body)
                         Text(L("set.icon")).socle(Socle.T.label).foregroundStyle(Socle.C.textMuted).padding(.top, Socle.M.space1)
                         VStack(spacing: Socle.M.space1) {
                             ForEach(IconMode.allCases) { m in
