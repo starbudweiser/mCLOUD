@@ -45,15 +45,38 @@ final class Presence: NSObject {
         refreshIcon()
         Veille.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.refreshIcon() } }.store(in: &bag)
         Mounter.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.refreshIcon() } }.store(in: &bag)
+        SyncStatus.shared.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.refreshIcon() } }.store(in: &bag)
     }
 
     private func refreshIcon() {
-        item?.button?.image = Self.icon(alert: Veille.shared.unread > 0, active: Mounter.shared.anyActive)
-        item?.button?.toolTip = "mCLOUD"
+        let s = syncSummary()
+        item?.button?.image = Self.icon(alert: Veille.shared.unread > 0, active: Mounter.shared.anyActive, uploading: s.uploading)
+        item?.button?.toolTip = s.line ?? "mCLOUD"
     }
 
-    /// Nuage blanc (modèle) ; plein quand un disque est monté, contour sinon ; point en haut à droite quand la veille a un signalement.
-    static func icon(alert: Bool, active: Bool) -> NSImage {
+    /// Verdict de synchronisation (même logique que la barre de la fenêtre) : ligne de menu / infobulle (nil = aucun état connu)
+    /// et `uploading` = un compte envoie ou a des échecs (pastille sur l'icône).
+    private func syncSummary() -> (line: String?, uploading: Bool) {
+        let sync = SyncStatus.shared
+        let all = Store.shared.accounts.compactMap { a in sync.state(a).map { (a, $0) } }
+        if all.isEmpty { return (nil, false) }
+        var n = 0, names: [String] = []
+        for (a, s) in all {
+            switch s {
+            case .uploading(let p, _): n += p; names.append(a.name)
+            case .attention(let f, _): n += f; names.append(a.name)
+            default: break
+            }
+        }
+        if sync.globalSafe { return (L("sync.menu.safe"), false) }
+        if !names.isEmpty { return (L("sync.menu.uploading", n, names.joined(separator: ", ") as NSString), true) }
+        let unknown = all.contains { if case .unknown = $0.1 { return true } else { return false } }
+        return (L(unknown ? "sync.unknown" : "sync.notfull"), false)
+    }
+
+    /// Nuage blanc (modèle) ; plein quand un disque est monté, contour sinon ; point en haut à droite quand la veille a un signalement ;
+    /// petite flèche vers le haut en bas à droite pendant un envoi (évidée dans le nuage plein pour rester lisible).
+    static func icon(alert: Bool, active: Bool, uploading: Bool) -> NSImage {
         let img = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in
             let cloud = NSBezierPath()
             cloud.appendOval(in: NSRect(x: 2.5, y: 3.5, width: 7, height: 7))
@@ -63,6 +86,17 @@ final class Presence: NSObject {
             NSColor.black.setFill(); NSColor.black.setStroke()
             if active { cloud.fill() } else { cloud.lineWidth = 1.3; cloud.stroke() }
             if alert { NSBezierPath(ovalIn: NSRect(x: 14.5, y: 11.5, width: 5, height: 5)).fill() }
+            if uploading {
+                let arrow = NSBezierPath()
+                arrow.move(to: NSPoint(x: 15, y: 9)); arrow.line(to: NSPoint(x: 19.5, y: 4.5)); arrow.line(to: NSPoint(x: 16.9, y: 4.5))
+                arrow.line(to: NSPoint(x: 16.9, y: 0.5)); arrow.line(to: NSPoint(x: 13.1, y: 0.5)); arrow.line(to: NSPoint(x: 13.1, y: 4.5))
+                arrow.line(to: NSPoint(x: 10.5, y: 4.5)); arrow.close()
+                // détourage : retire le nuage autour de la flèche, puis la dessine pleine
+                NSGraphicsContext.current?.compositingOperation = .clear
+                arrow.lineWidth = 2.4; arrow.lineJoinStyle = .round; arrow.stroke()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                NSColor.black.setFill(); arrow.fill()
+            }
             return true
         }
         img.isTemplate = true
@@ -78,6 +112,10 @@ final class Presence: NSObject {
             let i = NSMenuItem(title: title, action: sel, keyEquivalent: ""); i.target = self; i.representedObject = obj
             Self.decorate(i, symbol: symbol)
             m.addItem(i)
+        }
+        if let line = syncSummary().line {
+            let i = NSMenuItem(title: line, action: nil, keyEquivalent: ""); i.isEnabled = false; m.addItem(i)
+            m.addItem(.separator())
         }
         let accounts = Store.shared.accounts
         if accounts.isEmpty { let i = NSMenuItem(title: L("menu.none"), action: nil, keyEquivalent: ""); i.isEnabled = false; m.addItem(i) }
