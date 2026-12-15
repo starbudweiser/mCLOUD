@@ -9,9 +9,10 @@ struct VfsStats: Equatable {
     var queued: Int; var inProgress: Int; var errored: Int
     var bytesUsed: Int64; var files: Int; var outOfSpace: Bool
     static func parse(_ data: Data) -> VfsStats? {
-        guard let c = object(data)?["diskCache"] as? [String: Any] else { return nil }
-        return VfsStats(queued: Int(int64(c["uploadsQueued"])), inProgress: Int(int64(c["uploadsInProgress"])),
-                        errored: Int(int64(c["erroredFiles"])), bytesUsed: int64(c["bytesUsed"]),
+        // compteurs d'envoi obligatoires : un JSON changé ne doit jamais se lire « 0 en attente » (vidage du cache)
+        guard let c = object(data)?["diskCache"] as? [String: Any], let q = c["uploadsQueued"] as? NSNumber,
+              let p = c["uploadsInProgress"] as? NSNumber, let e = c["erroredFiles"] as? NSNumber else { return nil }
+        return VfsStats(queued: q.intValue, inProgress: p.intValue, errored: e.intValue, bytesUsed: int64(c["bytesUsed"]),
                         files: Int(int64(c["files"])), outOfSpace: c["outOfSpace"] as? Bool ?? false)
     }
 }
@@ -118,4 +119,38 @@ struct UnsentLedger {
     func count(_ id: UUID) -> Int { defaults.integer(forKey: key(id)) }
     func set(_ id: UUID, _ n: Int) { defaults.set(n, forKey: key(id)) }
     func clear(_ id: UUID) { defaults.removeObject(forKey: key(id)) }
+}
+
+/// Cache rclone d'un compte : `<cache>/vfs/<remote>/…` et `<cache>/vfsMeta/<remote>/…` (relevé sur rclone 1.76.1).
+/// Changer de nom de remote (réautorisation) sans déplacer ces dossiers laisserait les non envoyés orphelins.
+enum CacheMigration {
+    static func moves(cache: URL, from old: String, to new: String) -> [(from: URL, to: URL)] {
+        ["vfs", "vfsMeta"].map { (cache.appendingPathComponent($0).appendingPathComponent(old), cache.appendingPathComponent($0).appendingPathComponent(new)) }
+    }
+
+    /// Déplace le cache de `old` vers `new` (rclone arrêté) ; fusionne si `new` existe déjà, la version de `old` l'emporte.
+    static func migrate(cache: URL, from old: String, to new: String) throws {
+        guard old != new else { return }
+        for m in moves(cache: cache, from: old, to: new) where FileManager.default.fileExists(atPath: m.from.path) {
+            try merge(m.from, into: m.to)
+        }
+    }
+
+    static func merge(_ src: URL, into dst: URL) throws {
+        let fm = FileManager.default
+        var dstDir: ObjCBool = false, srcDir: ObjCBool = false
+        guard fm.fileExists(atPath: dst.path, isDirectory: &dstDir) else {
+            try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: src, to: dst); return
+        }
+        _ = fm.fileExists(atPath: src.path, isDirectory: &srcDir)
+        if dstDir.boolValue && srcDir.boolValue {
+            for c in try fm.contentsOfDirectory(atPath: src.path) {
+                try merge(src.appendingPathComponent(c), into: dst.appendingPathComponent(c))
+            }
+            try fm.removeItem(at: src)
+        } else {
+            try fm.removeItem(at: dst); try fm.moveItem(at: src, to: dst)
+        }
+    }
 }

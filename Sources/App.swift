@@ -66,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Vrai entre `.terminateLater` et la réponse : la sortie attend les envois.
     static private(set) var quitting = false
+    /// Sortie confirmée demandée par le système (extinction, fermeture de session) : pas de remplacement de l'appli.
+    private var systemQuit = false
 
     /// Attend la fin des envois puis démonte avant de quitter. Extinction / fermeture de session : sans Annuler, 30 s au plus.
     func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
@@ -74,16 +76,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let kind = QuitKind.from(reason: reason)
         // voulus ou encore suivis (démarrage, reconnexion : état inconnu dans le panneau)
         let accounts = Store.shared.accounts.filter { Mounter.shared.isWanted($0.id) || SyncStatus.shared.live[$0.id] != nil }
-        guard !accounts.isEmpty || Mounter.shared.anyActive else { return .terminateNow }
+        guard !accounts.isEmpty || Mounter.shared.anyActive else { systemQuit = kind == .system; return .terminateNow }
         if Self.quitting {
-            // second ⌘Q pendant l'attente : le premier répondra
-            guard kind == .system else { return .terminateCancel }
+            // second ⌘Q pendant l'attente : le premier répondra ; on remontre son panneau
+            guard kind == .system else { SyncWait.revealQuit(); return .terminateCancel }
             // extinction pendant une sortie en attente : jamais refusée ; l'attente passe à 30 s sans Annuler,
             // et le reply(true) de la première demande termine le processus (les deux demandes avec lui)
             SyncWait.escalateToSystem()
             return .terminateLater
         }
         Self.quitting = true
+        systemQuit = kind == .system
         SyncWait.resetEscalation()
         Task {
             let r = await SyncWait.until(accounts, mode: kind == .system ? .quitSystem : .quitUser)
@@ -99,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .terminateLater
     }
 
-    /// Sortie certaine (avec ou sans montage) : la mise à jour préparée peut remplacer l'appli.
-    func applicationWillTerminate(_ n: Notification) { Updater.shared.launchPendingSwap() }
+    /// Sortie certaine (avec ou sans montage) : la mise à jour préparée peut remplacer l'appli,
+    /// sauf pendant une extinction / fermeture de session (session démontée en plein remplacement) : elle reste proposée au prochain lancement.
+    func applicationWillTerminate(_ n: Notification) {
+        if systemQuit || SyncWait.systemEscalated { Updater.shared.cancelPendingSwap() } else { Updater.shared.launchPendingSwap() }
+    }
 }

@@ -27,9 +27,12 @@ func check(_ cond: Bool, _ msg: String, file: String = #file, line: Int = #line)
             ("testQuitKind", testQuitKind),
             ("testLedgerPersists", testLedgerPersists),
             ("testUnsentCount", testUnsentCount),
+            ("testCacheMigrationPaths", testCacheMigrationPaths),
+            ("testCacheMigrationMerge", testCacheMigrationMerge),
             ("testRcStatsAndQueue", testRcStatsAndQueue),
             ("testRcBadPassword", testRcBadPassword),
             ("testRcClosedPort", testRcClosedPort),
+            ("testRcCacheMigrationUploads", testRcCacheMigrationUploads),
         ]
         for (_, t) in tests { await t() }
         print("\(tests.count) tests, \(failures) échecs")

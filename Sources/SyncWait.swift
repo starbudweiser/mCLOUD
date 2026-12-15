@@ -41,12 +41,24 @@ private struct WaitView: View {
     }
 }
 
+/// Éléments déjà avancés par compte ; remis à zéro quand le compte est remonté (numéros de file repartis de 1).
+private struct Sent {
+    var ids: [UUID: Set<Int64>] = [:]
+    var gen: [UUID: Int?] = [:]
+}
+
 @MainActor
 enum SyncWait {
     static private(set) var isShowing = false
     private static var open = 0             // panneaux ouverts (un par attente : deux comptes démontés à la fois)
     private static var quitModels: [WaitModel] = []   // attentes de sortie en cours, panneau affiché ou non
     private static var systemDeadline: Date?           // extinction arrivée pendant une sortie : limite commune
+    private static var panels: [(accounts: Set<UUID>, quit: Bool, window: NSWindow)] = []   // panneaux affichés, pour les remontrer
+
+    /// Second Démonter du même compte : remet son panneau au premier plan (appli sans Dock ni ⌘Tab).
+    static func reveal(_ id: UUID) { panels.last { !$0.quit && $0.accounts.contains(id) }?.window.present() }
+    /// Second ⌘Q pendant la sortie : remet le panneau de sortie au premier plan.
+    static func revealQuit() { panels.last { $0.quit }?.window.present() }
 
     /// Vrai si une extinction / fermeture de session est arrivée pendant l'attente de sortie en cours.
     static var systemEscalated: Bool { systemDeadline != nil }
@@ -70,7 +82,7 @@ enum SyncWait {
         if quit { quitModels.append(model) }
         defer { if quit { quitModels.removeAll { $0 === model } } }
         let escalated = { quit && deadlinePassed }
-        var sent: [UUID: Set<Int64>] = [:]
+        var sent = Sent()
         await kick(accounts, &sent, halt: { escalated() || limit.map { Date().timeIntervalSince(start) >= $0 } == true })
         let first = outcome(accounts, elapsed: 0, limit: nil)
         if first == .done { return .synced }
@@ -78,24 +90,26 @@ enum SyncWait {
         fill(model, accounts, first, remaining(accounts))
         let window = makeWindow(model)
         open += 1; isShowing = true
-        defer { window.orderOut(nil); window.close(); open -= 1; isShowing = open > 0 }
+        panels.append((Set(accounts.map(\.id)), quit, window))
+        defer { window.orderOut(nil); window.close(); open -= 1; isShowing = open > 0; panels.removeAll { $0.window === window } }
         // délai dépassé (extinction, dès l'appel ou survenue en cours) : .stopAnyway, comme le bouton
         return await run(accounts, start: start, limit: limit, sent: sent, update: { o, n in fill(model, accounts, o, n) },
                          stop: { escalated() ? .stopAnyway : model.choice })
     }
 
     /// Même boucle sans panneau (réautorisation) : `update` reçoit l'état à chaque tour, `cancelled` est lu à chaque tour.
-    static func loop(_ accounts: [Account], limit: TimeInterval?, update: @escaping (WaitOutcome, Int) -> Void, cancelled: @escaping () -> Bool) async -> WaitResult {
+    /// `blockedStops` : un échec d'envoi rend .stopAnyway au lieu d'attendre (jeton expiré : l'attente ne finirait jamais).
+    static func loop(_ accounts: [Account], limit: TimeInterval?, blockedStops: Bool = false, update: @escaping (WaitOutcome, Int) -> Void, cancelled: @escaping () -> Bool) async -> WaitResult {
         let start = Date()
-        var sent: [UUID: Set<Int64>] = [:]
+        var sent = Sent()
         await kick(accounts, &sent, halt: { cancelled() || Task.isCancelled || limit.map { Date().timeIntervalSince(start) >= $0 } == true })
-        return await run(accounts, start: start, limit: limit, sent: sent, update: update, stop: { cancelled() ? .cancelled : nil })
+        return await run(accounts, start: start, limit: limit, blockedStops: blockedStops, sent: sent, update: update, stop: { cancelled() ? .cancelled : nil })
     }
 
     // MARK: Boucle
 
     /// `stop` rend le choix de l'utilisateur (nil = continuer) ; lu toutes les 100 ms pour que le bouton réponde aussitôt.
-    private static func run(_ accounts: [Account], start: Date, limit: TimeInterval?, sent: [UUID: Set<Int64>], update: (WaitOutcome, Int) -> Void, stop: () -> WaitResult?) async -> WaitResult {
+    private static func run(_ accounts: [Account], start: Date, limit: TimeInterval?, blockedStops: Bool = false, sent: Sent, update: (WaitOutcome, Int) -> Void, stop: () -> WaitResult?) async -> WaitResult {
         var sent = sent
         // bouton, annulation ou délai dépassé : on interrompt le travail du tour pour répondre tout de suite
         let halt = { stop() != nil || Task.isCancelled || limit.map { Date().timeIntervalSince(start) >= $0 } == true }
@@ -107,6 +121,7 @@ enum SyncWait {
             switch o {
             case .done: return .synced
             case .timedOut: return .stopAnyway
+            case .blocked where blockedStops: return .stopAnyway
             case .waiting, .blocked: break            // bloqué : jamais « synchronisé », rclone réessaie de lui-même
             }
             for _ in 0..<10 {
@@ -119,19 +134,21 @@ enum SyncWait {
     }
 
     /// Premier tour : lecture de la file, puis avance de tout ce qui attend.
-    private static func kick(_ accounts: [Account], _ sent: inout [UUID: Set<Int64>], halt: () -> Bool) async {
+    private static func kick(_ accounts: [Account], _ sent: inout Sent, halt: () -> Bool) async {
         for a in accounts { await SyncStatus.shared.refresh(a.id) }
         await work(accounts, &sent, halt: halt)
     }
 
     /// Avance une seule fois chaque élément pas encore avancé (fichiers écrits pendant l'attente compris), puis relit l'état.
     /// Un élément avancé mais en attente d'une place d'envoi reste `uploading: false` : `sent` évite de le renvoyer à chaque tour.
-    private static func work(_ accounts: [Account], _ sent: inout [UUID: Set<Int64>], halt: () -> Bool) async {
+    private static func work(_ accounts: [Account], _ sent: inout Sent, halt: () -> Bool) async {
         for a in accounts {
-            let done = sent[a.id] ?? []
+            let g = SyncStatus.shared.generation(a.id)
+            if sent.gen[a.id] != .some(g) { sent.gen[a.id] = .some(g); sent.ids[a.id] = [] }   // remonté : nouveaux numéros
+            let done = sent.ids[a.id] ?? []
             for it in SyncStatus.shared.live[a.id]?.queue ?? [] where !it.uploading && !done.contains(it.id) {
                 if halt() { return }
-                sent[a.id, default: []].insert(it.id)      // noté même en cas d'échec : il partira au délai normal
+                sent.ids[a.id, default: []].insert(it.id)      // noté même en cas d'échec : il partira au délai normal
                 await SyncStatus.shared.expedite(a.id, item: it.id)
             }
             if halt() { return }
@@ -182,6 +199,7 @@ enum SyncWait {
         let w = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         w.title = Brand.name
         w.isReleasedWhenClosed = false
+        w.level = .floating                 // jamais caché derrière une autre appli (mode barre de menus : ni Dock ni ⌘Tab)
         w.backgroundColor = NSColor(Socle.C.surface)
         let host = NSHostingView(rootView: WaitView(model: model) { c in model.choice = c })
         w.contentView = host

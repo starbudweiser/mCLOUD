@@ -75,3 +75,55 @@ func testRcClosedPort() async {
     check(await RcClient.vfsStats(r.ep) == nil, "port fermé → nil")
     check(Date().timeIntervalSince(t0) < 3, "port fermé : réponse en moins de ~2 s")
 }
+
+/// Lance rclone serve webdav sur `<remote>:` (remote local défini par variables d'environnement, chemin vide comme dans
+/// mCLOUD : rclone sert le dossier courant `src`) ; nil si rc muet après 10 s.
+private func serveRemote(_ remote: String, tmp: URL, writeBack: String) async -> (p: Process, ep: RcEndpoint, web: Int)? {
+    let web = freePort(), rc = freePort()
+    let p = Process()
+    p.executableURL = rcloneURL
+    p.currentDirectoryURL = tmp.appendingPathComponent("src")
+    p.environment = ProcessInfo.processInfo.environment.merging(["RCLONE_CONFIG_\(remote.uppercased())_TYPE": "local"]) { $1 }
+    p.arguments = ["serve", "webdav", "\(remote):", "--addr", "127.0.0.1:\(web)", "--vfs-cache-mode", "full",
+                   "--vfs-write-back", writeBack, "--cache-dir", tmp.appendingPathComponent("cache").path, "--rc", "--rc-addr", "127.0.0.1:\(rc)",
+                   "--rc-user", RcEndpoint.user, "--rc-pass", "secret", "--config", "/dev/null"]
+    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return nil }
+    let ep = RcEndpoint(port: rc, pass: "secret")
+    for _ in 0..<40 {
+        if await RcClient.vfsStats(ep) != nil { return (p, ep, web) }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+    }
+    p.terminate(); p.waitUntilExit()
+    return nil
+}
+
+/// Réautorisation : un fichier non envoyé sous l'ancien nom de remote part bien sous le nouveau une fois le cache déplacé.
+func testRcCacheMigrationUploads() async {
+    guard FileManager.default.isExecutableFile(atPath: rcloneURL.path) else { print("rclone absent : tests rc ignorés"); return }
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mcloud-mig-\(UUID().uuidString)")
+    let src = tmp.appendingPathComponent("src"), cache = tmp.appendingPathComponent("cache")
+    try? FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    guard let a = await serveRemote("mcolda", tmp: tmp, writeBack: "30s") else { check(false, "rclone A injoignable"); return }
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:\(a.web)/f.bin")!)
+    req.httpMethod = "PUT"
+    let put = try? await URLSession.shared.upload(for: req, from: Data(repeating: 7, count: 500_000))
+    check((put?.1 as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false, "PUT WebDAV")
+    try? await Task.sleep(nanoseconds: 1_000_000_000)
+    check(await RcClient.vfsStats(a.ep)?.queued == 1, "en attente sous A")
+    a.p.terminate(); a.p.waitUntilExit()   // arrêt comme Mounter.stop (SIGTERM) : le fichier reste en attente dans le cache
+    check(!FileManager.default.fileExists(atPath: src.appendingPathComponent("f.bin").path), "pas envoyé avant la migration")
+    check(FileManager.default.fileExists(atPath: cache.appendingPathComponent("vfs/mcolda").path), "cache sous vfs/<A>")
+    check(FileManager.default.fileExists(atPath: cache.appendingPathComponent("vfsMeta/mcolda").path), "métadonnées sous vfsMeta/<A>")
+    do { try CacheMigration.migrate(cache: cache, from: "mcolda", to: "mcnewb") } catch { check(false, "migration : \(error)"); return }
+    guard let b = await serveRemote("mcnewb", tmp: tmp, writeBack: "1s") else { check(false, "rclone B injoignable"); return }
+    defer { b.p.terminate(); b.p.waitUntilExit() }
+    let dest = src.appendingPathComponent("f.bin")
+    for _ in 0..<40 {
+        if (try? Data(contentsOf: dest))?.count == 500_000 { break }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+    }
+    check((try? Data(contentsOf: dest)) == Data(repeating: 7, count: 500_000), "fichier envoyé sous B après migration")
+    check((await RcClient.vfsStats(b.ep)).map(SyncRules.pending) == 0, "plus rien en attente sous B")
+}

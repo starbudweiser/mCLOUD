@@ -132,6 +132,7 @@ enum Lang {
         ("wait.unknown", "%@ ne répond pas pour l'instant.", "%@ isn't responding right now.", "%@ no responde por ahora.", "%@ non risponde al momento."),
         ("wait.stop", "Arrêter quand même", "Stop anyway", "Detener de todos modos", "Ferma comunque"),
         ("edit.delete.unsent", "%d fichier(s) n'ont pas encore été envoyés et seront perdus.", "%d file(s) haven't been uploaded yet and will be lost.", "%d archivo(s) aún no se han enviado y se perderán.", "%d file non sono ancora stati inviati e andranno persi."),
+        ("reauth.cachefail", "Cache non déplacé (%@) : réautorisation annulée, l'ancienne reste en place.", "Cache not moved (%@): re-authorization cancelled, the previous one is kept.", "Caché no movida (%@): reautorización cancelada, se conserva la anterior.", "Cache non spostata (%@): riautorizzazione annullata, resta quella precedente."),
         ("reauth.waiting", "Envoi de %d fichier(s) avant de basculer…", "Uploading %d file(s) before switching…", "Enviando %d archivo(s) antes de cambiar…", "Invio di %d file prima del passaggio…"),
         ("wait.cancel", "Annuler", "Cancel", "Cancelar", "Annulla"),
         ("set.statusbar", "Afficher la barre d'état de synchronisation", "Show sync status bar", "Mostrar la barra de estado de sincronización", "Mostra la barra di stato della sincronizzazione"),

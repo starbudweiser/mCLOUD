@@ -5,6 +5,15 @@ func testParseVfsStats() {   // JSON relevé sur rclone 1.76.1
     let j = #"{"diskCache":{"bytesUsed":4096,"erroredFiles":1,"files":3,"outOfSpace":false,"uploadsInProgress":2,"uploadsQueued":5},"fs":"x"}"#
     check(VfsStats.parse(Data(j.utf8)) == VfsStats(queued: 5, inProgress: 2, errored: 1, bytesUsed: 4096, files: 3, outOfSpace: false), "vfs/stats")
     check(VfsStats.parse(Data("{}".utf8)) == nil, "sans diskCache → nil")
+    check(VfsStats.parse(Data(#"{"diskCache":{}}"#.utf8)) == nil, "diskCache vide → nil, jamais « 0 en attente »")
+    let noErr = #"{"diskCache":{"uploadsQueued":0,"uploadsInProgress":0}}"#
+    check(VfsStats.parse(Data(noErr.utf8)) == nil, "erroredFiles absent → nil")
+    let noQueued = #"{"diskCache":{"uploadsInProgress":0,"erroredFiles":0}}"#
+    check(VfsStats.parse(Data(noQueued.utf8)) == nil, "uploadsQueued absent → nil")
+    let text = #"{"diskCache":{"uploadsQueued":"0","uploadsInProgress":0,"erroredFiles":0}}"#
+    check(VfsStats.parse(Data(text.utf8)) == nil, "compteur non numérique → nil")
+    let minimal = #"{"diskCache":{"uploadsQueued":1,"uploadsInProgress":0,"erroredFiles":0}}"#
+    check(VfsStats.parse(Data(minimal.utf8))?.queued == 1, "trois compteurs suffisent")
 }
 func testParseQueue() {
     let j = #"{"queue":[{"name":"f.bin","id":1,"size":3000000,"expiry":28.9,"tries":0,"delay":30,"uploading":false}]}"#
@@ -67,7 +76,9 @@ func testQuitKind() {
     check(QuitKind.reasonKeyword == fcc("why?"), "mot-clé")
 }
 func testLedgerPersists() {
-    let d = UserDefaults(suiteName: "mcloud.tests.\(UUID().uuidString)")!
+    let suite = "mcloud.tests.\(UUID().uuidString)"
+    let d = UserDefaults(suiteName: suite)!
+    defer { d.removePersistentDomain(forName: suite) }
     let id = UUID()
     UnsentLedger(defaults: d).set(id, 4)
     check(UnsentLedger(defaults: d).count(id) == 4, "relu par une autre instance")
@@ -91,4 +102,28 @@ func testUnsentCount() {
     check(SyncRules.unsentCount(state: .unsentKept(5), vfs: nil) == 5, "conservés")
     check(SyncRules.unsentCount(state: .unknown, vfs: v) == 1, "inconnu : 1")
     check(SyncRules.unsentCount(state: nil, vfs: nil) == 0, "arrêté propre")
+}
+func testCacheMigrationPaths() {
+    let c = URL(fileURLWithPath: "/c/uuid")
+    let m = CacheMigration.moves(cache: c, from: "mcdrive", to: "mcdrive2")
+    check(m.map(\.from.path) == ["/c/uuid/vfs/mcdrive", "/c/uuid/vfsMeta/mcdrive"], "sources vfs et vfsMeta")
+    check(m.map(\.to.path) == ["/c/uuid/vfs/mcdrive2", "/c/uuid/vfsMeta/mcdrive2"], "destinations sous le nouveau nom")
+}
+func testCacheMigrationMerge() {
+    let fm = FileManager.default
+    let c = fm.temporaryDirectory.appendingPathComponent("mcloud-mig-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: c) }
+    func write(_ p: String, _ s: String) {
+        let u = c.appendingPathComponent(p)
+        try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(s.utf8).write(to: u)
+    }
+    func read(_ p: String) -> String? { (try? Data(contentsOf: c.appendingPathComponent(p))).map { String(decoding: $0, as: UTF8.self) } }
+    write("vfs/a/d/f.txt", "new"); write("vfsMeta/a/d/f.txt", "{}"); write("vfs/b/d/f.txt", "stale"); write("vfs/b/d/g.txt", "keep")
+    do { try CacheMigration.migrate(cache: c, from: "a", to: "b") } catch { check(false, "migration : \(error)") }
+    check(read("vfs/b/d/f.txt") == "new", "fusion : la version de l'ancien nom l'emporte")
+    check(read("vfs/b/d/g.txt") == "keep", "fusion : le reste est gardé")
+    check(read("vfsMeta/b/d/f.txt") == "{}", "vfsMeta déplacé")
+    check(!fm.fileExists(atPath: c.appendingPathComponent("vfs/a").path) && !fm.fileExists(atPath: c.appendingPathComponent("vfsMeta/a").path), "ancien nom vidé")
+    do { try CacheMigration.migrate(cache: c, from: "absent", to: "b") } catch { check(false, "rien à déplacer : pas d'erreur") }
 }

@@ -326,6 +326,7 @@ struct EditAccountView: View {
     }
 
     /// Nouvelle autorisation sous un nouveau nom rclone ; l'ancienne définition n'est supprimée qu'en cas de succès.
+    /// Le cache (non envoyés compris) est déplacé sous le nouveau nom ; s'il ne peut l'être, la réautorisation est annulée.
     private func reauthorize() {
         guard let p = oauthProvider else { return }
         let values = ["client_id": clientID.trimmingCharacters(in: .whitespaces), "client_secret": clientSecret.trimmingCharacters(in: .whitespaces)]
@@ -334,18 +335,17 @@ struct EditAccountView: View {
         Task {
             do {
                 try await Rclone.createRemote(name: remote, provider: p, values: values) { _ in nil }
-                let wasOn: Bool
-                if case .on = Mounter.shared.states[account.id] { wasOn = true } else { wasOn = false }
-                if wasOn {
-                    // les fichiers en file portent l'ancien nom de remote dans le cache : on attend qu'ils partent avant de basculer
+                let wanted = Mounter.shared.isWanted(account.id)   // monté, en reconnexion ou en erreur (jeton expiré) : remonté après
+                if case .on = Mounter.shared.states[account.id] {
+                    // on laisse partir ce qui peut partir ; un échec (jeton expiré) ne bloque pas : le cache suit le compte
                     waitCancel.on = false
                     waitText = L("reauth.waiting", 0)
                     let flag = waitCancel
-                    let r = await SyncWait.loop([account], limit: nil, update: { o, n in
+                    let r = await SyncWait.loop([account], limit: nil, blockedStops: true, update: { o, n in
                         waitText = o == .blocked ? L("wait.failed") : L("reauth.waiting", n)
                     }, cancelled: { flag.on })
                     waitText = ""
-                    if r != .synced {
+                    if r == .cancelled {
                         await Rclone.deleteRemote(remote)
                         busy = false
                         return
@@ -353,10 +353,23 @@ struct EditAccountView: View {
                 }
                 await Mounter.shared.unmount(account)
                 let old = account.remote
+                // le cache rclone porte le nom du remote : on le déplace pour que les non envoyés partent sous le nouveau nom
+                // (chiffré : rclone sert « mccrypt: », chemin inchangé)
+                if !account.encrypted {
+                    let cache = Rclone.cacheDir.appendingPathComponent(account.id.uuidString)
+                    do { try CacheMigration.migrate(cache: cache, from: old, to: remote) } catch let e {
+                        try? CacheMigration.migrate(cache: cache, from: remote, to: old)   // retour à l'état d'avant, autant que possible
+                        await Rclone.deleteRemote(remote)
+                        if wanted { await Mounter.shared.mount(account) }
+                        busy = false
+                        self.error = L("reauth.cachefail", e.localizedDescription)
+                        return
+                    }
+                }
                 account.remote = remote
                 Store.shared.update(account)
                 await Rclone.deleteRemote(old)
-                if wasOn { await Mounter.shared.mount(account) }
+                if wanted { await Mounter.shared.mount(account) }
                 dismiss()
             } catch {
                 busy = false

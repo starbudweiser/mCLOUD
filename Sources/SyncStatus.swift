@@ -14,6 +14,8 @@ final class SyncStatus: ObservableObject {
     let ledger = UnsentLedger(defaults: .standard)
     private var endpoints: [UUID: RcEndpoint] = [:]
     private var lastUnsent: [UUID: Int] = [:]   // dernier nombre connu d'envois + échecs, conservé après unregister
+    private var generations: [UUID: Int] = [:]  // identité de l'enregistrement : change à chaque (re)montage
+    private var nextGeneration = 0
     private var loop: Task<Void, Never>?
 
     /// Boucle d'interrogation : 2 s si la fenêtre principale est visible ou si un compte n'est pas synchronisé, 10 s sinon.
@@ -31,24 +33,27 @@ final class SyncStatus: ObservableObject {
 
     func register(_ id: UUID, _ ep: RcEndpoint) {
         endpoints[id] = ep
+        nextGeneration += 1; generations[id] = nextGeneration
         live[id] = LiveSync(vfs: nil, core: nil, queue: [], misses: 0)
         Task { await refresh(id) }
     }
 
-    func unregister(_ id: UUID) { endpoints[id] = nil; live[id] = nil }
+    func unregister(_ id: UUID) { endpoints[id] = nil; live[id] = nil; generations[id] = nil }
 
-    /// Interrogation immédiate : vfs/stats toujours, core/stats et vfs/queue seulement s'il reste des envois.
+    /// Change à chaque montage : les numéros de la file rclone repartent de 1 après un remontage.
+    func generation(_ id: UUID) -> Int? { generations[id] }
+
+    /// Interrogation immédiate : vfs/stats et core/stats (téléchargements compris) toujours, vfs/queue seulement s'il reste des envois.
     @discardableResult
     func refresh(_ id: UUID) async -> Bool {
         guard let ep = endpoints[id] else { return false }
         let v = await RcClient.vfsStats(ep)
         var core: CoreStats?; var queue: [QueueItem] = []
-        if let v, SyncRules.pending(v) > 0 {
-            core = await RcClient.coreStats(ep); queue = await RcClient.queue(ep) ?? []
-        }
+        if v != nil { core = await RcClient.coreStats(ep) }
+        if let v, SyncRules.pending(v) > 0 { queue = await RcClient.queue(ep) ?? [] }
         guard endpoints[id] == ep, var l = live[id] else { return false }   // compte retiré ou remonté entre-temps : réponse ignorée
         if let v { l.vfs = v; l.core = core; l.queue = queue; l.misses = 0; lastUnsent[id] = SyncRules.pending(v) + v.errored } else { l.misses += 1 }
-        live[id] = l
+        if live[id] != l { live[id] = l }   // pas de redessin quand rien n'a changé
         if l.state == .synced { ledger.clear(id) }
         return v != nil
     }

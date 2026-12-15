@@ -17,7 +17,7 @@ struct StatusBar: View {
                 ForEach(items, id: \.0.id) { a, s in item(a, s) }
             }
             Spacer(minLength: Socle.M.space3)
-            if !items.isEmpty { verdict(items.map { $0.1 }) }
+            if !items.isEmpty { verdict(items.map { $0.1 }).layoutPriority(1) }   // jamais rogné par les comptes
         }
         .padding(.horizontal, Socle.M.space4)
         .frame(height: 32)
@@ -39,6 +39,8 @@ struct StatusBar: View {
     private func label(_ a: Account, _ s: SyncState) -> String {
         switch s {
         case .synced:
+            // téléchargement en cours : la vitesse plutôt que la taille du cache
+            if let speed = sync.live[a.id]?.core?.speed, speed > 0 { return L("sync.synced") + " · ↓ " + Self.bytes(Int64(speed)) + "/s" }
             guard let v = sync.live[a.id]?.vfs else { return L("sync.synced") }
             return L("sync.synced") + " · " + L("sync.cache", Self.bytes(v.bytesUsed))
         case .uploading(let n, let speed): return L("sync.uploading", n) + (speed > 0 ? " · " + Self.bytes(Int64(speed)) + "/s" : "")

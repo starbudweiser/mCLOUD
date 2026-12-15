@@ -7,11 +7,12 @@ struct RcEndpoint: Equatable {
 }
 
 enum RcClient {
-    /// Session éphémère dédiée : ni cache ni cookies.
+    /// Session éphémère dédiée : ni cache, ni cookies, ni proxy.
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.urlCache = nil; c.httpCookieStorage = nil; c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.timeoutIntervalForRequest = 2; c.timeoutIntervalForResource = 2
+        c.connectionProxyDictionary = [:]   // boucle locale : jamais par un proxy
         return URLSession(configuration: c)
     }()
 
