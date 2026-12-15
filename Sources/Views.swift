@@ -46,6 +46,7 @@ struct RootView: View {
 struct AccountsView: View {
     @ObservedObject private var store = Store.shared
     @ObservedObject private var mounter = Mounter.shared
+    @ObservedObject private var sync = SyncStatus.shared
     @State private var adding = false
     @State private var editing: Account?
     @State private var authorizing: Account?
@@ -107,6 +108,12 @@ struct AccountsView: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 36)
             }
             Spacer(minLength: 0)
+            if !a.pending, let s = sync.state(a) {
+                // état de synchronisation propre à ce compte (même libellé que la barre d'état)
+                Text(SyncLabel.text(s, sync.live[a.id]))
+                    .socle(Socle.T.meta).foregroundStyle(SyncLabel.color(s)).lineLimit(1)
+                    .help(SyncLabel.tip(s, sync.live[a.id]))
+            }
             HStack(spacing: Socle.M.space2) {
                 Group {
                     if a.pending { Text(a.hint.isEmpty ? L("acc.pending") : a.hint).socle(Socle.T.meta).foregroundStyle(Socle.C.warning).socleRowName(a.hint) }
