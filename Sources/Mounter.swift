@@ -19,6 +19,7 @@ final class Mounter: ObservableObject {
     private var monitor: NWPathMonitor?
     private var online = true
     private var loop: Task<Void, Never>?
+    private var unmounting: Set<UUID> = []   // attentes de fin d'envoi en cours (un seul panneau par compte)
 
     func state(_ a: Account) -> MountState { states[a.id] ?? .off }
     var anyActive: Bool { states.values.contains { if case .off = $0 { return false }; return true } }
@@ -39,12 +40,14 @@ final class Mounter: ObservableObject {
         states[a.id] = .starting
         guard let spec = await Self.spec(a) else { states[a.id] = .error("Keychain"); return }
         let port = Self.freePort(), pass = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let rcPort = Self.freePort(), rcPass = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let vol = a.volumeName
         let cache = Rclone.cacheDir.appendingPathComponent(a.id.uuidString)
         let p = Process(), err = Pipe()
         p.executableURL = Rclone.bin
         p.arguments = ["--config", Rclone.conf.path, "serve", "webdav", spec.target, "--addr", "127.0.0.1:\(port)", "--baseurl", "/\(vol)",
-                       "--user", "mcloud", "--pass", pass, ] + Self.cacheArgs(a) + ["--cache-dir", cache.path, "--dir-cache-time", "1h", "--poll-interval", "30s",
+                       "--user", "mcloud", "--pass", pass,
+                       "--rc", "--rc-addr", "127.0.0.1:\(rcPort)", "--rc-user", RcEndpoint.user, "--rc-pass", rcPass] + Self.cacheArgs(a) + ["--cache-dir", cache.path, "--dir-cache-time", "1h", "--poll-interval", "30s",
                        "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M", "--buffer-size", "32M",
                        "--drive-chunk-size", "64M",
                        "--transfers", "8", "--checkers", "16",
@@ -60,10 +63,28 @@ final class Mounter: ObservableObject {
         }
         do { try p.run() } catch { states[a.id] = .error(error.localizedDescription); return }
         procs[a.id] = p
-        guard await Self.waitForPort(port) else { stop(a.id); states[a.id] = .error(lastErr[a.id] ?? "rclone"); return }
+        guard await Self.waitForPort(port) else {
+            guard abandoned(a.id, p, path: nil) else { stop(a.id); states[a.id] = .error(lastErr[a.id] ?? "rclone"); return }
+            return
+        }
         let path = await Self.netMount(port: port, vol: vol, pass: pass)
-        if let path { states[a.id] = .on(path); fails[a.id] = 0; attempts[a.id] = 0 }
+        if abandoned(a.id, p, path: path) { return }
+        if let path {
+            states[a.id] = .on(path); fails[a.id] = 0; attempts[a.id] = 0
+            SyncStatus.shared.register(a.id, RcEndpoint(port: rcPort, pass: rcPass))
+        }
         else { stop(a.id); states[a.id] = .error(lastErr[a.id] ?? "NetFS") }
+    }
+
+    /// Démonté ou supprimé pendant le montage (ou remplacé par un autre montage) : on n'annule pas ce choix.
+    /// L'arrêt a déjà été fait par unmount/discard s'ils ont retiré ce processus ; sinon on l'arrête ici, sans toucher à l'état.
+    private func abandoned(_ id: UUID, _ p: Process, path: String?) -> Bool {
+        guard !wanted.contains(id) || procs[id] !== p else { return false }
+        let mine = procs[id] === p || procs[id] == nil
+        if let path, mine { Task { await Self.eject(path) } }
+        if procs[id] === p { stop(id) }
+        else if p.isRunning { p.terminationHandler = nil; p.terminate() }
+        return true
     }
 
     /// Réglages du cache selon le mode : « minimal » garde au plus 1 Go de blocs lus ou en cours d'envoi (cache par morceaux, vidé à la fin), ce qui évite de relire l'index des vidéos à chaque déplacement.
@@ -76,22 +97,57 @@ final class Mounter: ObservableObject {
     }
 
     private func purgeCache(_ a: Account) {
-        if a.cacheMode == "minimal" { try? FileManager.default.removeItem(at: Rclone.cacheDir.appendingPathComponent(a.id.uuidString)) }
+        try? FileManager.default.removeItem(at: Rclone.cacheDir.appendingPathComponent(a.id.uuidString))
     }
 
+    /// L'utilisateur veut-il ce compte monté ?
+    func isWanted(_ id: UUID) -> Bool { wanted.contains(id) }
+
     func unmount(_ a: Account) async {
+        wanted.remove(a.id)
+        if case .on(let path) = state(a) { await Self.eject(path) }
+        let r = await SyncStatus.shared.finish(a.id)   // dernier état connu, avant l'arrêt de rclone
+        let p = stop(a.id)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        // fin réelle de rclone (5 s au plus) avant de lire ou déplacer le cache
+        for _ in 0..<50 where p?.isRunning == true { try? await Task.sleep(nanoseconds: 100_000_000) }
+        // Jamais de vidage sans lecture fraîche 0/0/0 : sinon on garde le cache et on note ce qu'il peut contenir.
+        let dir = Rclone.cacheDir.appendingPathComponent(a.id.uuidString)
+        let has = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.isEmpty == false)
+        let d = SyncRules.closeDecision(last: r.last, lastKnown: SyncStatus.shared.lastKnownUnsent(a.id), cacheHasFiles: has)
+        if d.purge, a.cacheMode == "minimal" { purgeCache(a) }
+        if let n = d.mark { SyncStatus.shared.ledger.set(a.id, n) }
+        states[a.id] = .off
+    }
+
+    /// Suppression du compte : éjecte, arrête rclone et efface tout, cache compris, même s'il reste des envois (l'utilisateur a été prévenu).
+    func discard(_ a: Account) async {
         wanted.remove(a.id)
         if case .on(let path) = state(a) { await Self.eject(path) }
         stop(a.id)
         try? await Task.sleep(nanoseconds: 500_000_000)
         purgeCache(a)
-        states[a.id] = .off
+        SyncStatus.shared.ledger.clear(a.id)
+        states[a.id] = nil
+    }
+
+    /// Démonter après la fin des envois (panneau d'attente) ; un second appel pendant l'attente remontre le panneau.
+    /// Après Arrêter quand même, `unmount` garde le cache et note les fichiers non envoyés.
+    func safeUnmount(_ a: Account) async {
+        guard unmounting.insert(a.id).inserted else { SyncWait.reveal(a.id); return }
+        defer { unmounting.remove(a.id) }
+        _ = await SyncWait.until([a], mode: .unmount)
+        await unmount(a)
     }
 
     func unmountAll() async { for a in Store.shared.accounts where wanted.contains(a.id) || procs[a.id] != nil { await unmount(a) } }
 
-    private func stop(_ id: UUID) {
-        if let p = procs.removeValue(forKey: id) { p.terminationHandler = nil; if p.isRunning { p.terminate() } }
+    @discardableResult
+    private func stop(_ id: UUID) -> Process? {
+        SyncStatus.shared.unregister(id)
+        guard let p = procs.removeValue(forKey: id) else { return nil }
+        p.terminationHandler = nil; if p.isRunning { p.terminate() }
+        return p
     }
 
     private func processEnded(_ id: UUID, _ proc: Process) {

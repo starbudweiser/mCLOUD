@@ -13,6 +13,7 @@ enum Tab: CaseIterable { case accounts, watch, settings
 struct RootView: View {
     @ObservedObject private var veille = Veille.shared
     @State private var tab: Tab = .accounts
+    @AppStorage("showStatusBar") private var showStatusBar = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +34,7 @@ struct RootView: View {
                 case .settings: SettingsView()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showStatusBar { StatusBar() }
         }
         .background(Socle.C.bg)
         .ignoresSafeArea(.container, edges: .top)
@@ -44,6 +46,7 @@ struct RootView: View {
 struct AccountsView: View {
     @ObservedObject private var store = Store.shared
     @ObservedObject private var mounter = Mounter.shared
+    @ObservedObject private var sync = SyncStatus.shared
     @State private var adding = false
     @State private var editing: Account?
     @State private var authorizing: Account?
@@ -99,12 +102,18 @@ struct AccountsView: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
-                    if case .on = st { Button(L("acc.unmount")) { Task { await mounter.unmount(a) } } }
+                    if case .on = st { Button(L("acc.unmount")) { Task { await mounter.safeUnmount(a) } } }
                     Button(L("acc.edit")) { editing = a }
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 36)
             }
             Spacer(minLength: 0)
+            if !a.pending, let s = sync.state(a) {
+                // état de synchronisation propre à ce compte (même libellé que la barre d'état)
+                Text(SyncLabel.text(s, sync.live[a.id]))
+                    .socle(Socle.T.meta).foregroundStyle(SyncLabel.color(s)).lineLimit(1)
+                    .help(SyncLabel.tip(s, sync.live[a.id]))
+            }
             HStack(spacing: Socle.M.space2) {
                 Group {
                     if a.pending { Text(a.hint.isEmpty ? L("acc.pending") : a.hint).socle(Socle.T.meta).foregroundStyle(Socle.C.warning).socleRowName(a.hint) }
@@ -253,6 +262,8 @@ struct EditAccountView: View {
     @State private var clientSecret = ""
     @State private var busy = false
     @State private var error = ""
+    @State private var waitText = ""          // réautorisation en attente des envois
+    @State private var waitCancel = CancelFlag()
     init(account: Account) { _account = State(initialValue: account) }
 
     var body: some View {
@@ -281,7 +292,8 @@ struct EditAccountView: View {
                 HStack {
                     Button(L("edit.oauth.apply")) { reauthorize() }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(140)
                         .disabled(busy || clientID.trimmingCharacters(in: .whitespaces).isEmpty || clientSecret.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if busy { ProgressView().controlSize(.small); Text(L("add.connecting")).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted) }
+                    if busy { ProgressView().controlSize(.small); Text(waitText.isEmpty ? L("add.connecting") : waitText).socle(Socle.T.meta).foregroundStyle(Socle.C.textMuted).lineLimit(3) }
+                    if busy && !waitText.isEmpty { Button(L("wait.cancel")) { waitCancel.on = true }.buttonStyle(SocleButtonStyle(.secondary)).btnWidth(110) }
                     if account.provider == "gdrive" { Spacer(); Link(L("edit.oauth.guide"), destination: URL(string: "https://rclone.org/drive/#making-your-own-client-id")!).socle(Socle.T.meta) }
                 }
                 if !error.isEmpty { Text(error).socle(Socle.T.meta).foregroundStyle(Socle.C.danger).lineLimit(3) }
@@ -299,10 +311,18 @@ struct EditAccountView: View {
         .padding(Socle.M.space5).frame(width: oauthProvider == nil ? 520 : 700, height: oauthProvider == nil ? 400 : 430).background(Socle.C.surface)
         .confirmationDialog(L("edit.delete.confirm"), isPresented: $confirm) {
             Button(L("edit.delete"), role: .destructive) {
-                Task { await Mounter.shared.unmount(account); await Rclone.deleteRemote(account.remote); Store.shared.remove(account); dismiss() }
+                Task { await Mounter.shared.discard(account); await Rclone.deleteRemote(account.remote); Store.shared.remove(account); dismiss() }
             }
+        } message: {
+            let n = unsentCount
+            if n > 0 { Text(L("edit.delete.unsent", n)) }
         }
         .interactiveDismissDisabled(busy)
+    }
+
+    /// Fichiers qui seraient perdus à la suppression.
+    private var unsentCount: Int {
+        SyncRules.unsentCount(state: SyncStatus.shared.state(account), vfs: SyncStatus.shared.live[account.id]?.vfs)
     }
 
     /// Comptes autorisés par le navigateur qui acceptent un identifiant d'application personnel (sans autre champ obligatoire).
@@ -313,6 +333,7 @@ struct EditAccountView: View {
     }
 
     /// Nouvelle autorisation sous un nouveau nom rclone ; l'ancienne définition n'est supprimée qu'en cas de succès.
+    /// Le cache (non envoyés compris) est déplacé sous le nouveau nom ; s'il ne peut l'être, la réautorisation est annulée.
     private func reauthorize() {
         guard let p = oauthProvider else { return }
         let values = ["client_id": clientID.trimmingCharacters(in: .whitespaces), "client_secret": clientSecret.trimmingCharacters(in: .whitespaces)]
@@ -321,14 +342,41 @@ struct EditAccountView: View {
         Task {
             do {
                 try await Rclone.createRemote(name: remote, provider: p, values: values) { _ in nil }
-                let wasOn: Bool
-                if case .on = Mounter.shared.states[account.id] { wasOn = true } else { wasOn = false }
+                let wanted = Mounter.shared.isWanted(account.id)   // monté, en reconnexion ou en erreur (jeton expiré) : remonté après
+                if case .on = Mounter.shared.states[account.id] {
+                    // on laisse partir ce qui peut partir ; un échec (jeton expiré) ne bloque pas : le cache suit le compte
+                    waitCancel.on = false
+                    waitText = L("reauth.waiting", 0)
+                    let flag = waitCancel
+                    let r = await SyncWait.loop([account], limit: nil, blockedStops: true, update: { o, n in
+                        waitText = o == .blocked ? L("wait.failed") : L("reauth.waiting", n)
+                    }, cancelled: { flag.on })
+                    waitText = ""
+                    if r == .cancelled {
+                        await Rclone.deleteRemote(remote)
+                        busy = false
+                        return
+                    }
+                }
                 await Mounter.shared.unmount(account)
                 let old = account.remote
+                // le cache rclone porte le nom du remote : on le déplace pour que les non envoyés partent sous le nouveau nom
+                // (chiffré : rclone sert « mccrypt: », chemin inchangé)
+                if !account.encrypted {
+                    let cache = Rclone.cacheDir.appendingPathComponent(account.id.uuidString)
+                    do { try CacheMigration.migrate(cache: cache, from: old, to: remote) } catch let e {
+                        try? CacheMigration.migrate(cache: cache, from: remote, to: old)   // retour à l'état d'avant, autant que possible
+                        await Rclone.deleteRemote(remote)
+                        if wanted { await Mounter.shared.mount(account) }
+                        busy = false
+                        self.error = L("reauth.cachefail", e.localizedDescription)
+                        return
+                    }
+                }
                 account.remote = remote
                 Store.shared.update(account)
                 await Rclone.deleteRemote(old)
-                if wasOn { await Mounter.shared.mount(account) }
+                if wanted { await Mounter.shared.mount(account) }
                 dismiss()
             } catch {
                 busy = false
@@ -337,6 +385,9 @@ struct EditAccountView: View {
         }
     }
 }
+
+/// Drapeau d'annulation partagé avec la boucle d'attente.
+final class CancelFlag { var on = false }
 
 // MARK: Veille
 
@@ -393,6 +444,7 @@ struct SettingsView: View {
     @State private var finderOn = FIFinderSyncController.isExtensionEnabled
     @ObservedObject private var upd = Updater.shared
     @AppStorage("autoUpdate") private var auto = true
+    @AppStorage("showStatusBar") private var showStatusBar = true
 
     var body: some View {
         VStack(spacing: Socle.M.space3) {
@@ -400,6 +452,7 @@ struct SettingsView: View {
                     card(L("set.general")) {
                         Toggle(L("set.login"), isOn: $login).toggleStyle(.checkbox).socle(Socle.T.body)
                             .onChange(of: login) { on in do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }
+                        Toggle(L("set.statusbar"), isOn: $showStatusBar).toggleStyle(.checkbox).socle(Socle.T.body)
                         Text(L("set.icon")).socle(Socle.T.label).foregroundStyle(Socle.C.textMuted).padding(.top, Socle.M.space1)
                         VStack(spacing: Socle.M.space1) {
                             ForEach(IconMode.allCases) { m in
@@ -416,7 +469,7 @@ struct SettingsView: View {
                         case .upToDate: Text(L("upd.uptodate")).socle(Socle.T.meta).foregroundStyle(Socle.C.success)
                         case .available(let v):
                             Text(L("upd.available", v)).socle(Socle.T.meta)
-                            Button { Task { await upd.install() } } label: { Text(L("upd.install")).frame(maxWidth: .infinity) }.buttonStyle(SocleButtonStyle(.primary))
+                            Button { Task { await upd.install(manual: true) } } label: { Text(L("upd.install")).frame(maxWidth: .infinity) }.buttonStyle(SocleButtonStyle(.primary))
                         case .downloading: Text(L("upd.downloading")).socle(Socle.T.meta)
                         case .failed(let e): Text(e).socle(Socle.T.meta).foregroundStyle(Socle.C.danger)
                         case .idle: EmptyView()
