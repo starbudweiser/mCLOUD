@@ -8,7 +8,7 @@ enum WaitResult: Equatable { case synced, stopAnyway, cancelled }
 /// Contenu du panneau, mis à jour à chaque tour de la boucle.
 @MainActor
 private final class WaitModel: ObservableObject {
-    let mode: WaitMode
+    @Published var mode: WaitMode           // .quitUser devient .quitSystem si l'extinction arrive pendant l'attente
     @Published var title = ""
     @Published var detail = ""
     @Published var alert = false            // échec ou compte muet : ligne en couleur
@@ -45,22 +45,43 @@ private struct WaitView: View {
 enum SyncWait {
     static private(set) var isShowing = false
     private static var open = 0             // panneaux ouverts (un par attente : deux comptes démontés à la fois)
+    private static var quitModels: [WaitModel] = []   // attentes de sortie en cours, panneau affiché ou non
+    private static var systemDeadline: Date?           // extinction arrivée pendant une sortie : limite commune
+
+    /// Vrai si une extinction / fermeture de session est arrivée pendant l'attente de sortie en cours.
+    static var systemEscalated: Bool { systemDeadline != nil }
+
+    /// Extinction pendant une sortie déjà en attente : plus d'Annuler, et Arrêter quand même au plus tard 30 s après.
+    static func escalateToSystem() {
+        let d = Date().addingTimeInterval(SyncRules.systemQuitLimit)
+        systemDeadline = min(systemDeadline ?? d, d)
+        for m in quitModels where m.mode == .quitUser { m.mode = .quitSystem }
+    }
+    /// Nouvelle sortie : oublie l'extinction d'une sortie précédente (annulée). Gardée après l'attente pour que l'appelant la lise.
+    static func resetEscalation() { systemDeadline = nil }
+    private static var deadlinePassed: Bool { systemDeadline.map { Date() >= $0 } ?? false }
 
     /// Avance les envois, interroge chaque seconde, et ne montre le panneau que s'il reste quelque chose à attendre.
     static func until(_ accounts: [Account], mode: WaitMode) async -> WaitResult {
         let start = Date()                  // le délai d'extinction court dès l'appel
         let limit = mode == .quitSystem ? SyncRules.systemQuitLimit : nil
+        let quit = mode != .unmount
+        let model = WaitModel(mode: mode == .quitUser && systemEscalated ? .quitSystem : mode)
+        if quit { quitModels.append(model) }
+        defer { if quit { quitModels.removeAll { $0 === model } } }
+        let escalated = { quit && deadlinePassed }
         var sent: [UUID: Set<Int64>] = [:]
-        await kick(accounts, &sent, halt: { limit.map { Date().timeIntervalSince(start) >= $0 } == true })
+        await kick(accounts, &sent, halt: { escalated() || limit.map { Date().timeIntervalSince(start) >= $0 } == true })
         let first = outcome(accounts, elapsed: 0, limit: nil)
         if first == .done { return .synced }
-        let model = WaitModel(mode: mode)
+        if escalated() { return .stopAnyway }
         fill(model, accounts, first, remaining(accounts))
         let window = makeWindow(model)
         open += 1; isShowing = true
         defer { window.orderOut(nil); window.close(); open -= 1; isShowing = open > 0 }
-        // délai dépassé (extinction) : run rend .stopAnyway, comme le bouton
-        return await run(accounts, start: start, limit: limit, sent: sent, update: { o, n in fill(model, accounts, o, n) }, stop: { model.choice })
+        // délai dépassé (extinction, dès l'appel ou survenue en cours) : .stopAnyway, comme le bouton
+        return await run(accounts, start: start, limit: limit, sent: sent, update: { o, n in fill(model, accounts, o, n) },
+                         stop: { escalated() ? .stopAnyway : model.choice })
     }
 
     /// Même boucle sans panneau (réautorisation) : `update` reçoit l'état à chaque tour, `cancelled` est lu à chaque tour.

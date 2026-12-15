@@ -75,11 +75,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // voulus ou encore suivis (démarrage, reconnexion : état inconnu dans le panneau)
         let accounts = Store.shared.accounts.filter { Mounter.shared.isWanted($0.id) || SyncStatus.shared.live[$0.id] != nil }
         guard !accounts.isEmpty || Mounter.shared.anyActive else { return .terminateNow }
-        guard !Self.quitting else { return .terminateCancel }   // second ⌘Q pendant l'attente : le premier répondra
+        if Self.quitting {
+            // second ⌘Q pendant l'attente : le premier répondra
+            guard kind == .system else { return .terminateCancel }
+            // extinction pendant une sortie en attente : jamais refusée ; l'attente passe à 30 s sans Annuler,
+            // et le reply(true) de la première demande termine le processus (les deux demandes avec lui)
+            SyncWait.escalateToSystem()
+            return .terminateLater
+        }
         Self.quitting = true
+        SyncWait.resetEscalation()
         Task {
             let r = await SyncWait.until(accounts, mode: kind == .system ? .quitSystem : .quitUser)
-            if r == .cancelled {
+            if r == .cancelled, !SyncWait.systemEscalated {   // Annuler juste avant l'extinction : on sort quand même
                 Updater.shared.cancelPendingSwap()
                 Self.quitting = false
                 NSApp.reply(toApplicationShouldTerminate: false)

@@ -140,12 +140,12 @@ final class Updater: ObservableObject {
         try body.write(to: script, atomically: true, encoding: .utf8)
         pendingSwap = (work, version)
         NSApp.terminate(nil)
-        // terminate() peut rester sans effet derrière une fenêtre modale : sortie forcée, sauf si la sortie attend
-        // les envois (panneau ou démontage en cours) ou s'il reste des envois (on renonce alors à la mise à jour)
+        // terminate() peut rester sans effet derrière une fenêtre modale. Sortie en cours (attente, démontage) : elle décide.
+        // Sinon, swap.sh est lancé avec exit(0) ou oublié, jamais laissé en attente (panneau ouvert ou envois restants).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             MainActor.assumeIsolated {
-                guard !SyncWait.isShowing, !AppDelegate.quitting, Updater.shared.pendingSwap != nil else { return }
-                if SyncStatus.shared.hasPendingWork { Updater.shared.cancelPendingSwap(); return }
+                guard !AppDelegate.quitting, Updater.shared.pendingSwap != nil else { return }
+                if SyncWait.isShowing || SyncStatus.shared.hasPendingWork { Updater.shared.cancelPendingSwap(); return }
                 Updater.shared.launchPendingSwap()
                 exit(0)
             }
