@@ -19,8 +19,12 @@ final class Updater: ObservableObject {
     static let teamID = "35KLMK53PN"                   // seule signature acceptée pour une mise à jour
     private let interval: TimeInterval = 24 * 3600
 
-    /// Vrai quand un travail est en cours (relevé, veille, agent IA) : l'installation attend sa fin.
+    /// Vrai pendant un démarrage / une reconnexion ou des envois : l'installation automatique attend leur fin.
     var isBusy: () -> Bool = { false }
+    /// Démarrage / reconnexion seulement : l'installation manuelle passe outre les envois (la sortie les attend).
+    var isMountBusy: () -> Bool = { false }
+    /// Dossier de travail dont le swap.sh attend la sortie certaine, et version qu'il installe.
+    private var pendingSwap: (work: URL, version: String)?
     private var timer: Timer?
 
     @Published private(set) var state: State = .idle
@@ -31,8 +35,8 @@ final class Updater: ObservableObject {
     var autoUpdate: Bool { UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true }
 
     /// Démarre la surveillance : une recherche par jour, vérifiée toutes les 10 minutes.
-    func start(busy: @escaping () -> Bool) {
-        isBusy = busy
+    func start(busy: @escaping () -> Bool, mountBusy: @escaping () -> Bool) {
+        isBusy = busy; isMountBusy = mountBusy
         guard timer == nil else { return }
         let t = Timer(timeInterval: 600, repeats: true) { _ in Task { @MainActor in Updater.shared.tick(busy: Updater.shared.isBusy()) } }
         t.tolerance = 120
@@ -75,9 +79,11 @@ final class Updater: ObservableObject {
     }
 
     /// Télécharge la nouvelle version, vérifie sa signature, puis remplace l'appli et la relance.
-    func install() async {
-        guard case .available = state, let url = assetURL else { return }
-        guard !isBusy() else { return }            // jamais pendant un traitement en cours
+    /// `manual` : bouton Installer, seuls démarrage et reconnexion l'empêchent (les envois sont attendus à la sortie).
+    func install(manual: Bool = false) async {
+        guard case .available(let version) = state, let url = assetURL else { return }
+        let busy = manual ? isMountBusy : isBusy
+        guard !busy() else { return }              // jamais pendant un traitement en cours
         state = .downloading
         do {
             let work = FileManager.default.temporaryDirectory.appendingPathComponent("mCLOUD-update-\(UUID().uuidString)")
@@ -90,14 +96,12 @@ final class Updater: ObservableObject {
             try await Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, out.path])
             let app = out.appendingPathComponent("mCLOUD.app")
             try await Self.verify(app)
-            guard !isBusy() else { state = .available(version: availableVersion); return }   // un traitement a démarré entre-temps
-            try Self.swapAndRelaunch(new: app, work: work)
+            guard !busy() else { state = .available(version: version); return }   // un traitement a démarré entre-temps
+            try swapAndRelaunch(new: app, work: work, version: version)
         } catch {
             state = .failed(error.localizedDescription)
         }
     }
-
-    private var availableVersion: String { if case .available(let v) = state { return v }; return "" }
 
     enum UpdateError: LocalizedError {
         case noRelease, download, badSignature, badVersion
@@ -123,7 +127,8 @@ final class Updater: ObservableObject {
     }
 
     /// Un petit script détaché attend la fin de l'appli, remplace le paquet puis relance la nouvelle version.
-    private static func swapAndRelaunch(new: URL, work: URL) throws {
+    /// Écrit ici, lancé seulement à la sortie certaine (`applicationWillTerminate`) : Annuler dans le panneau ne laisse rien derrière.
+    private func swapAndRelaunch(new: URL, work: URL, version: String) throws {
         let target = Bundle.main.bundlePath
         let script = work.appendingPathComponent("swap.sh")
         let body = """
@@ -133,13 +138,37 @@ final class Updater: ObservableObject {
         rm -rf "\(work.path)"
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = [script.path]
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-        try p.run()
+        pendingSwap = (work, version)
         NSApp.terminate(nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) }     // terminate() peut rester sans effet derrière une fenêtre modale
+        // terminate() peut rester sans effet derrière une fenêtre modale : sortie forcée, sauf si la sortie attend
+        // les envois (panneau ou démontage en cours) ou s'il reste des envois (on renonce alors à la mise à jour)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                guard !SyncWait.isShowing, !AppDelegate.quitting, Updater.shared.pendingSwap != nil else { return }
+                if SyncStatus.shared.hasPendingWork { Updater.shared.cancelPendingSwap(); return }
+                Updater.shared.launchPendingSwap()
+                exit(0)
+            }
+        }
+    }
+
+    /// Lance le swap.sh préparé, s'il y en a un.
+    func launchPendingSwap() {
+        guard let p = pendingSwap else { return }
+        pendingSwap = nil
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = [p.work.appendingPathComponent("swap.sh").path]
+        proc.standardOutput = FileHandle.nullDevice; proc.standardError = FileHandle.nullDevice
+        try? proc.run()
+    }
+
+    /// Oublie le swap.sh préparé et supprime son dossier de travail ; la mise à jour reste proposée.
+    func cancelPendingSwap() {
+        guard let p = pendingSwap else { return }
+        pendingSwap = nil
+        try? FileManager.default.removeItem(at: p.work)
+        if state == .downloading { state = .available(version: p.version) }
     }
 
     @discardableResult

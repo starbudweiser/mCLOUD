@@ -420,7 +420,7 @@ struct SettingsView: View {
                         case .upToDate: Text(L("upd.uptodate")).socle(Socle.T.meta).foregroundStyle(Socle.C.success)
                         case .available(let v):
                             Text(L("upd.available", v)).socle(Socle.T.meta)
-                            Button { Task { await upd.install() } } label: { Text(L("upd.install")).frame(maxWidth: .infinity) }.buttonStyle(SocleButtonStyle(.primary))
+                            Button { Task { await upd.install(manual: true) } } label: { Text(L("upd.install")).frame(maxWidth: .infinity) }.buttonStyle(SocleButtonStyle(.primary))
                         case .downloading: Text(L("upd.downloading")).socle(Socle.T.meta)
                         case .failed(let e): Text(e).socle(Socle.T.meta).foregroundStyle(Socle.C.danger)
                         case .idle: EmptyView()

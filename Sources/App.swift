@@ -26,7 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Mounter.shared.startMonitoring()
         SyncStatus.shared.start()
         Veille.shared.start()
-        Updater.shared.start(busy: { Mounter.shared.states.values.contains { $0 == .starting || $0 == .healing } })
+        let mountBusy = { Mounter.shared.states.values.contains { $0 == .starting || $0 == .healing } }
+        Updater.shared.start(busy: { mountBusy() || SyncStatus.shared.hasPendingWork }, mountBusy: mountBusy)
         if !CommandLine.arguments.contains("--silent") { showMain() }
         Task { await Mounter.shared.mountAtLaunch() }
     }
@@ -63,10 +64,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showMain(); return true }
 
-    /// Démonte proprement les disques avant de quitter.
+    /// Vrai entre `.terminateLater` et la réponse : la sortie attend les envois.
+    static private(set) var quitting = false
+
+    /// Attend la fin des envois puis démonte avant de quitter. Extinction / fermeture de session : sans Annuler, 30 s au plus.
     func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
-        guard Mounter.shared.anyActive else { return .terminateNow }
-        Task { await Mounter.shared.unmountAll(); NSApp.reply(toApplicationShouldTerminate: true) }
+        // raison lue tout de suite : l'événement Apple courant ne vaut que pendant cet appel
+        let reason = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(QuitKind.reasonKeyword))?.enumCodeValue
+        let kind = QuitKind.from(reason: reason)
+        // voulus ou encore suivis (démarrage, reconnexion : état inconnu dans le panneau)
+        let accounts = Store.shared.accounts.filter { Mounter.shared.isWanted($0.id) || SyncStatus.shared.live[$0.id] != nil }
+        guard !accounts.isEmpty || Mounter.shared.anyActive else { return .terminateNow }
+        guard !Self.quitting else { return .terminateCancel }   // second ⌘Q pendant l'attente : le premier répondra
+        Self.quitting = true
+        Task {
+            let r = await SyncWait.until(accounts, mode: kind == .system ? .quitSystem : .quitUser)
+            if r == .cancelled {
+                Updater.shared.cancelPendingSwap()
+                Self.quitting = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            await Mounter.shared.unmountAll()   // Arrêter quand même : le cache des non envoyés est gardé
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
     }
+
+    /// Sortie certaine (avec ou sans montage) : la mise à jour préparée peut remplacer l'appli.
+    func applicationWillTerminate(_ n: Notification) { Updater.shared.launchPendingSwap() }
 }
