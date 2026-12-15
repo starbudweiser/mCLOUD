@@ -1,0 +1,82 @@
+// mCLOUD — interrogateur de l'API rc des montages : état de synchronisation par compte, sans jamais conclure « synchronisé » à l'aveugle.
+import AppKit
+import Foundation
+
+struct LiveSync: Equatable {
+    var vfs: VfsStats?; var core: CoreStats?; var queue: [QueueItem]; var misses: Int
+    var state: SyncState { SyncRules.state(vfs: vfs, speed: core?.speed ?? 0, misses: misses) }
+}
+
+@MainActor
+final class SyncStatus: ObservableObject {
+    static let shared = SyncStatus()
+    @Published private(set) var live: [UUID: LiveSync] = [:]
+    let ledger = UnsentLedger(defaults: .standard)
+    private var endpoints: [UUID: RcEndpoint] = [:]
+    private var loop: Task<Void, Never>?
+
+    /// Boucle d'interrogation : 2 s si la fenêtre principale est visible ou si un compte n'est pas synchronisé, 10 s sinon.
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { @MainActor in
+            while !Task.isCancelled {
+                for id in Array(self.endpoints.keys) { await self.refresh(id) }
+                let visible = NSApp.windows.contains { $0.isVisible && $0.title == "mCLOUD" }
+                let busy = self.live.values.contains { $0.state != .synced }
+                try? await Task.sleep(nanoseconds: (visible || busy ? 2 : 10) * 1_000_000_000)
+            }
+        }
+    }
+
+    func register(_ id: UUID, _ ep: RcEndpoint) {
+        endpoints[id] = ep
+        live[id] = LiveSync(vfs: nil, core: nil, queue: [], misses: 0)
+        Task { await refresh(id) }
+    }
+
+    func unregister(_ id: UUID) { endpoints[id] = nil; live[id] = nil }
+
+    /// Interrogation immédiate : vfs/stats toujours, core/stats et vfs/queue seulement s'il reste des envois.
+    func refresh(_ id: UUID) async {
+        guard let ep = endpoints[id] else { return }
+        let v = await RcClient.vfsStats(ep)
+        var core: CoreStats?; var queue: [QueueItem] = []
+        if let v, SyncRules.pending(v) > 0 {
+            core = await RcClient.coreStats(ep); queue = await RcClient.queue(ep) ?? []
+        }
+        guard endpoints[id] == ep, var l = live[id] else { return }   // compte retiré ou remonté entre-temps : réponse ignorée
+        if let v { l.vfs = v; l.core = core; l.queue = queue; l.misses = 0 } else { l.misses += 1 }
+        live[id] = l
+        if l.state == .synced { ledger.clear(id) }
+    }
+
+    func expedite(_ id: UUID) async {
+        guard let ep = endpoints[id] else { return }
+        _ = await RcClient.expedite(ep)
+        await refresh(id)
+    }
+
+    /// Dernière interrogation avant l'arrêt, puis retrait du compte.
+    func finish(_ id: UUID) async -> (last: VfsStats?, misses: Int) {
+        await refresh(id)
+        let l = live[id]
+        unregister(id)
+        return (l?.vfs, l?.misses ?? 0)
+    }
+
+    /// nil = arrêté proprement (absent de la barre).
+    func state(_ a: Account) -> SyncState? {
+        if let l = live[a.id] { return l.state }
+        if Mounter.shared.isWanted(a.id) {
+            switch Mounter.shared.state(a) { case .starting, .healing, .error: return .unknown; default: break }
+        }
+        let n = ledger.count(a.id)
+        return n > 0 ? .unsentKept(n) : nil
+    }
+
+    var states: [SyncState] { Store.shared.accounts.compactMap { state($0) } }
+    var globalSafe: Bool { SyncRules.globalSafe(states) }
+    var hasPendingWork: Bool {
+        live.values.contains { l in l.vfs.map { SyncRules.pending($0) > 0 || $0.errored > 0 } ?? false }
+    }
+}

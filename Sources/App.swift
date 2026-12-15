@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.servicesProvider = ShareLink.shared
         NSUpdateDynamicServices()
         Mounter.shared.startMonitoring()
+        SyncStatus.shared.start()
         Veille.shared.start()
         Updater.shared.start(busy: { Mounter.shared.states.values.contains { $0 == .starting || $0 == .healing } })
         if !CommandLine.arguments.contains("--silent") { showMain() }
