@@ -55,21 +55,23 @@ final class Presence: NSObject {
     }
 
     /// Verdict de synchronisation (même logique que la barre de la fenêtre) : ligne de menu / infobulle (nil = aucun état connu)
-    /// et `uploading` = un compte envoie ou a des échecs (pastille sur l'icône).
+    /// et `uploading` = un compte envoie ou est en échec / disque plein (pastille sur l'icône).
     private func syncSummary() -> (line: String?, uploading: Bool) {
         let sync = SyncStatus.shared
         let all = Store.shared.accounts.compactMap { a in sync.state(a).map { (a, $0) } }
         if all.isEmpty { return (nil, false) }
-        var n = 0, names: [String] = []
+        var n = 0, names: [String] = [], failed = 0, space = false, bad: [String] = []
         for (a, s) in all {
             switch s {
             case .uploading(let p, _): n += p; names.append(a.name)
-            case .attention(let f, _): n += f; names.append(a.name)
+            case .attention(let f, let o): failed += f; space = space || o; bad.append(a.name)
             default: break
             }
         }
         if sync.globalSafe { return (L("sync.menu.safe"), false) }
         if !names.isEmpty { return (L("sync.menu.uploading", n, names.joined(separator: ", ") as NSString), true) }
+        // aucun envoi normal : échecs ou disque plein, avec les comptes concernés (la flèche reste affichée)
+        if !bad.isEmpty { return ((space ? L("sync.nospace") : L("sync.failed", failed)) + " (" + bad.joined(separator: ", ") + ")", true) }
         let unknown = all.contains { if case .unknown = $0.1 { return true } else { return false } }
         return (L(unknown ? "sync.unknown" : "sync.notfull"), false)
     }
